@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "Alojamientos Karol",
+    "slug": "alojamientos-karol",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.karolmoreno.alojamientos"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#003580",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.karolmoreno.alojamientos"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "@react-native-community/datetimepicker",
+      "expo-secure-store"
+    ],
+    "scheme": "alojamientoskarol"
+  }
+}

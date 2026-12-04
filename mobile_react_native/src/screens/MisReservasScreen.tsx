@@ -1,30 +1,25 @@
 /**
- * Mis reservas (guía RDA3 §6.A y §6.C):
+ * Historial de reservas (guía RDA3 §6.A y §6.C):
  *  - Cancelar solo cuando el backend lo permite (confirmada, del sitio y con
  *    check-in aún no pasado); el backend tiene la última palabra.
  *  - Reembolso 100 % si faltan 48 h o más para el check-in (política del backend).
  *  - Refresco inmediato tras cancelar y anti-rebote del sondeo con epochRef.
+ *
+ * IHC: cada tarjeta muestra foto, fechas y un estado con texto + ícono + color;
+ * cancelar pide confirmación y explica antes si habrá reembolso.
  */
+import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  FlatList,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import { cancelarReserva, estadoHttp, getMisReservas, mensajeDeError } from '../api/client';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { cancelarReserva, estadoHttp, getCatalogo, getMisReservas, mensajeDeError } from '../api/client';
 import { useSession } from '../auth/SessionContext';
-import { Boton, EstadoBadge, EstadoVacio, estilos as ui } from '../components/ui';
-import { colores } from '../config';
+import { Boton, Esqueleto, EstadoBadge, EstadoVacio, Foto, estilos as ui } from '../components/ui';
+import { colores, espacio, fuentes, radio } from '../config';
 import type { RootStackParamList } from '../navigation/AppNavigator';
 import type { Reserva } from '../types';
-import { formatoDinero, formatoFecha, puedeCancelar, tieneReembolso } from '../utils/fechas';
+import { formatoDinero, formatoRango, puedeCancelar, tieneReembolso } from '../utils/fechas';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'MisReservas'>;
 
@@ -35,6 +30,7 @@ export default function MisReservasScreen({ navigation }: Props) {
   const [refrescando, setRefrescando] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cancelando, setCancelando] = useState<string | null>(null);
+  const [fotos, setFotos] = useState<Record<string, string>>({});
   const epochRef = useRef(0); // sube al cancelar/refrescar: descarta respuestas viejas
   const enCurso = useRef(false);
 
@@ -42,13 +38,36 @@ export default function MisReservasScreen({ navigation }: Props) {
     navigation.setOptions({
       headerRight: sesion
         ? () => (
-            <Pressable onPress={() => void cerrarSesion()} hitSlop={10} accessibilityRole="button">
-              <Text style={{ color: colores.blanco, fontWeight: '600' }}>Salir</Text>
+            <Pressable
+              onPress={() => void cerrarSesion()}
+              hitSlop={10}
+              style={estilos.salir}
+              accessibilityRole="button"
+              accessibilityLabel="Cerrar sesión"
+            >
+              <Ionicons name="log-out-outline" size={18} color={colores.texto} />
+              <Text style={{ color: colores.texto, fontWeight: '600' }}>Salir</Text>
             </Pressable>
           )
         : undefined,
     });
   }, [navigation, sesion, cerrarSesion]);
+
+  // Fotos de las tarjetas: se toman del mismo catálogo público (sin endpoints nuevos).
+  useEffect(() => {
+    let vigente = true;
+    getCatalogo()
+      .then((lista) => {
+        if (!vigente) return;
+        const mapa: Record<string, string> = {};
+        for (const a of lista) if (a.imagenUrl) mapa[a.id] = a.imagenUrl;
+        setFotos(mapa);
+      })
+      .catch(() => undefined); // sin foto se muestra el marcador
+    return () => {
+      vigente = false;
+    };
+  }, []);
 
   const cargar = useCallback(
     async (silencioso = false) => {
@@ -102,7 +121,14 @@ export default function MisReservasScreen({ navigation }: Props) {
       setReservas((lista) =>
         lista.map((r) =>
           r.id === reserva.id
-            ? { ...r, ...actualizada, estado: actualizada.estado || 'cancelada', alojamientoNombre: r.alojamientoNombre, ciudad: r.ciudad }
+            ? {
+                ...r,
+                ...actualizada,
+                estado: actualizada.estado || 'cancelada',
+                alojamientoId: r.alojamientoId,
+                alojamientoNombre: r.alojamientoNombre,
+                ciudad: r.ciudad,
+              }
             : r,
         ),
       );
@@ -129,101 +155,148 @@ export default function MisReservasScreen({ navigation }: Props) {
         ? 'Faltan 48 horas o más para tu llegada: recibirás el reembolso completo.'
         : 'Faltan menos de 48 horas para tu llegada: la cancelación no tiene reembolso.',
       [
-        { text: 'No', style: 'cancel' },
+        { text: 'No, conservarla', style: 'cancel' },
         { text: 'Sí, cancelar', style: 'destructive', onPress: () => void ejecutarCancelacion(reserva) },
       ],
     );
   };
 
-  if (cargandoSesion) {
-    return <ActivityIndicator style={{ flex: 1 }} size="large" color={colores.primario} />;
-  }
-  if (!sesion) {
+  if (!cargandoSesion && !sesion) {
     return (
-      <View style={{ flex: 1, padding: 24, justifyContent: 'center', gap: 16 }}>
-        <Text style={estilos.centro}>Inicia sesión para ver y gestionar tus reservas.</Text>
-        <Boton titulo="Iniciar sesión" onPress={() => navigation.navigate('Login')} />
+      <View style={{ flex: 1, justifyContent: 'center' }}>
+        <EstadoVacio
+          icono="person-circle-outline"
+          mensaje="Inicia sesión para ver tus reservas"
+          detalle="Aquí verás tus estancias, el código QR para el check-in y podrás cancelar si lo necesitas."
+        />
+        <View style={{ paddingHorizontal: espacio.xl, paddingBottom: espacio.xxl }}>
+          <Boton titulo="Iniciar sesión" icono="log-in-outline" onPress={() => navigation.navigate('Login')} />
+        </View>
       </View>
     );
   }
-  if (cargando && reservas.length === 0 && !error) {
-    return <ActivityIndicator style={{ flex: 1 }} size="large" color={colores.primario} />;
+  if (cargandoSesion || (cargando && reservas.length === 0 && !error)) {
+    return (
+      <View style={{ padding: espacio.l, gap: espacio.m }} accessibilityLabel="Cargando tus reservas">
+        {[0, 1, 2].map((i) => (
+          <Esqueleto key={i} estilo={{ height: 132, borderRadius: radio.l }} />
+        ))}
+      </View>
+    );
   }
 
   return (
     <FlatList
       data={reservas}
       keyExtractor={(r, i) => r.id || String(i)}
-      contentContainerStyle={reservas.length === 0 ? { flexGrow: 1 } : { padding: 16, gap: 12 }}
+      contentContainerStyle={reservas.length === 0 ? { flexGrow: 1 } : { padding: espacio.l, gap: espacio.m }}
       refreshControl={
-        <RefreshControl refreshing={refrescando} onRefresh={onRefresh} colors={[colores.primario]} />
+        <RefreshControl
+          refreshing={refrescando}
+          onRefresh={onRefresh}
+          colors={[colores.primario]}
+          tintColor={colores.primario}
+        />
+      }
+      ListHeaderComponent={
+        reservas.length > 0 ? (
+          <Text style={estilos.contador}>
+            {reservas.length} {reservas.length === 1 ? 'reserva' : 'reservas'} · desliza hacia abajo para actualizar
+          </Text>
+        ) : undefined
       }
       ListEmptyComponent={
-        <EstadoVacio
-          mensaje={error ?? 'Todavía no tienes reservas.'}
-          esError={error !== null}
-          onReintentar={() => {
-            setCargando(true);
-            void cargar();
-          }}
-        />
+        error ? (
+          <EstadoVacio
+            mensaje="No pudimos cargar tus reservas"
+            detalle={error}
+            esError
+            onReintentar={() => {
+              setCargando(true);
+              void cargar();
+            }}
+          />
+        ) : (
+          <View style={{ flex: 1 }}>
+            <EstadoVacio
+              icono="calendar-outline"
+              mensaje="Todavía no tienes reservas"
+              detalle="Cuando reserves una estancia aparecerá aquí con su código QR."
+            />
+            <View style={{ padding: espacio.xl }}>
+              <Boton titulo="Explorar alojamientos" icono="search-outline" onPress={() => navigation.popToTop()} />
+            </View>
+          </View>
+        )
       }
       renderItem={({ item }) => {
         const cancelable = puedeCancelar(item);
+        const foto = item.alojamientoId ? (fotos[item.alojamientoId] ?? null) : null;
+        const verVoucher = () => navigation.navigate('Voucher', { reserva: item, imagenUrl: foto });
         return (
-          <View style={ui.tarjeta}>
-            <View style={ui.fila}>
-              <Text style={estilos.nombre} numberOfLines={2}>
-                {item.alojamientoNombre ?? 'Alojamiento'}
+          <View style={[ui.tarjeta, { padding: espacio.m }]}>
+            <Pressable
+              onPress={verVoucher}
+              style={estilos.cabecera}
+              accessibilityRole="button"
+              accessibilityLabel={`${item.alojamientoNombre ?? 'Alojamiento'}, ${formatoRango(item.fechaCheckin, item.fechaCheckout)}. Ver detalle y código QR`}
+            >
+              <Foto uri={foto} estilo={estilos.miniatura} etiqueta={item.alojamientoNombre ?? undefined} />
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text style={estilos.nombre} numberOfLines={2}>
+                  {item.alojamientoNombre ?? 'Alojamiento'}
+                </Text>
+                {item.ciudad ? (
+                  <View style={estilos.fila}>
+                    <Ionicons name="location-outline" size={13} color={colores.textoSuave} />
+                    <Text style={estilos.meta}>{item.ciudad}</Text>
+                  </View>
+                ) : null}
+                <View style={estilos.fila}>
+                  <Ionicons name="calendar-outline" size={13} color={colores.textoSuave} />
+                  <Text style={estilos.fechas}>{formatoRango(item.fechaCheckin, item.fechaCheckout)}</Text>
+                </View>
+                <EstadoBadge estado={item.estado} estadoIntegracion={item.estadoIntegracion} />
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={colores.textoSuave} />
+            </Pressable>
+
+            <View style={estilos.pie}>
+              <Text style={estilos.meta} numberOfLines={1}>
+                {[
+                  item.tipoHabitacionNombre
+                    ? `${item.cantidadHabitaciones ?? 1} × ${item.tipoHabitacionNombre}`
+                    : null,
+                  item.numHuespedes !== null
+                    ? `${item.numHuespedes} ${item.numHuespedes === 1 ? 'huésped' : 'huéspedes'}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </Text>
-              <EstadoBadge estado={item.estado} />
+              <Text style={estilos.total}>{formatoDinero(item.precioTotal, item.moneda)}</Text>
             </View>
-            {item.ciudad ? <Text style={estilos.meta}>{item.ciudad}</Text> : null}
-            <Text style={estilos.fechas}>
-              {formatoFecha(item.fechaCheckin)} → {formatoFecha(item.fechaCheckout)}
-            </Text>
-            <Text style={estilos.meta}>
-              {[
-                item.tipoHabitacionNombre
-                  ? `${item.cantidadHabitaciones ?? 1} × ${item.tipoHabitacionNombre}`
-                  : null,
-                item.numHuespedes !== null
-                  ? `${item.numHuespedes} ${item.numHuespedes === 1 ? 'huésped' : 'huéspedes'}`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </Text>
-            <Text style={estilos.total}>{formatoDinero(item.precioTotal, item.moneda)}</Text>
+
             {item.estado === 'cancelada' && item.montoReembolsado !== null ? (
-              <Text style={estilos.meta}>
+              <Text style={estilos.nota}>
                 Reembolso: {formatoDinero(item.montoReembolsado, item.moneda)}
               </Text>
             ) : null}
             {item.externalOrderId ? (
-              <Text style={estilos.meta}>Hecha en Booking: solo se cancela desde Booking.</Text>
+              <Text style={estilos.nota}>Hecha en Booking: solo se cancela desde Booking.</Text>
             ) : null}
 
-            <View style={estilos.acciones}>
-              {item.estado === 'confirmada' ? (
-                <Boton
-                  titulo="Ver voucher"
-                  variante="secundario"
-                  estilo={{ flex: 1 }}
-                  onPress={() => navigation.navigate('Voucher', { reserva: item })}
-                />
-              ) : null}
-              {cancelable ? (
-                <Boton
-                  titulo="Cancelar"
-                  variante="peligro"
-                  estilo={{ flex: 1 }}
-                  cargando={cancelando === item.id}
-                  deshabilitado={cancelando !== null}
-                  onPress={() => confirmarCancelacion(item)}
-                />
-              ) : null}
-            </View>
+            {cancelable ? (
+              <Boton
+                titulo="Cancelar reserva"
+                icono="close-circle-outline"
+                variante="peligro"
+                estilo={{ marginTop: espacio.m, minHeight: 48 }}
+                cargando={cancelando === item.id}
+                deshabilitado={cancelando !== null}
+                onPress={() => confirmarCancelacion(item)}
+              />
+            ) : null}
           </View>
         );
       }}
@@ -232,10 +305,24 @@ export default function MisReservasScreen({ navigation }: Props) {
 }
 
 const estilos = StyleSheet.create({
-  centro: { textAlign: 'center', color: colores.textoSuave, fontSize: 16 },
-  nombre: { fontSize: 16, fontWeight: '700', color: colores.texto, flex: 1, marginRight: 8 },
-  meta: { color: colores.textoSuave, marginTop: 2 },
-  fechas: { color: colores.texto, fontWeight: '600', marginTop: 8 },
-  total: { color: colores.primario, fontWeight: '800', fontSize: 16, marginTop: 6 },
-  acciones: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  salir: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 44, paddingHorizontal: 4 },
+  contador: { color: colores.textoSuave, fontSize: 13 },
+  cabecera: { flexDirection: 'row', gap: espacio.m, alignItems: 'center' },
+  miniatura: { width: 92, height: 92, borderRadius: radio.m },
+  nombre: { fontFamily: fuentes.titulo, fontSize: 17, lineHeight: 23, color: colores.texto },
+  fila: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  meta: { color: colores.textoSuave, fontSize: 13, flexShrink: 1 },
+  fechas: { color: colores.texto, fontWeight: '600', fontSize: 13 },
+  pie: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: espacio.s,
+    borderTopWidth: 1,
+    borderTopColor: colores.borde,
+    marginTop: espacio.m,
+    paddingTop: espacio.m,
+  },
+  total: { color: colores.texto, fontWeight: '800', fontSize: 16 },
+  nota: { color: colores.textoSuave, fontSize: 13, marginTop: 6 },
 });

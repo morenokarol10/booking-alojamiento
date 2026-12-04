@@ -57,6 +57,7 @@ export interface Cotizacion {
 
 export interface Reserva {
   id: string;
+  alojamientoId: string | null;
   alojamientoNombre: string | null;
   ciudad: string | null;
   fechaCheckin: string;
@@ -67,6 +68,7 @@ export interface Reserva {
   precioTotal: number | null;
   moneda: string;
   estado: string; // 'confirmada' | 'cancelada' | 'pendiente' | otro que mande el backend
+  estadoIntegracion: string | null; // 'CONFIRMED' | 'CHECKED_IN' | 'CHECKED_OUT' | …
   externalOrderId: string | null; // con valor = reserva hecha en Booking
   montoReembolsado: number | null;
   porcentajeReembolso: number | null;
@@ -305,6 +307,7 @@ export function normalizarReserva(raw: Json): Reserva {
     : [];
   return {
     id: primerTexto(raw, ['id', 'reservaId', 'orderId']) ?? '',
+    alojamientoId: primerTexto(raw, ['alojamientoId', 'alojamiento_id']) ?? primerTexto(alojamiento, ['id']),
     alojamientoNombre: primerTexto(alojamiento, ['nombre']) ?? primerTexto(raw, ['alojamientoNombre']),
     ciudad: primerTexto(alojamiento, ['ciudad']),
     fechaCheckin: primerTexto(raw, ['fechaCheckin', 'fecha_checkin', 'checkin']) ?? '',
@@ -315,6 +318,7 @@ export function normalizarReserva(raw: Json): Reserva {
     precioTotal: aNumero(raw.precioTotal ?? raw.total),
     moneda: primerTexto(raw, ['moneda', 'currency']) ?? 'USD',
     estado: (primerTexto(raw, ['estado', 'status']) ?? 'desconocido').toLowerCase(),
+    estadoIntegracion: primerTexto(raw, ['estadoIntegracion', 'estado_integracion'])?.toUpperCase() ?? null,
     externalOrderId: primerTexto(raw, ['externalOrderId', 'external_order_id']),
     montoReembolsado: aNumero(raw.montoReembolsado),
     porcentajeReembolso: aNumero(raw.porcentajeReembolso),

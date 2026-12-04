@@ -51,10 +51,15 @@ export function horasHastaCheckin(fechaCheckin: string): number {
  */
 export function puedeCancelar(reserva: {
   estado: string;
+  estadoIntegracion: string | null;
   fechaCheckin: string;
   externalOrderId: string | null;
 }): boolean {
   if (reserva.estado !== 'confirmada' || reserva.externalOrderId) return false;
+  // Con el check-in ya registrado la estancia empezó: no se cancela.
+  if (reserva.estadoIntegracion === 'CHECKED_IN' || reserva.estadoIntegracion === 'CHECKED_OUT') {
+    return false;
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(reserva.fechaCheckin)) return false; // que decida el backend
   return reserva.fechaCheckin >= hoyGuayaquil();
 }
@@ -74,6 +79,34 @@ export function formatoFecha(iso: string): string {
   if (!/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso || 'Fecha no disponible';
   const fecha = deFechaIso(iso.slice(0, 10));
   return `${DIAS[fecha.getDay()]} ${fecha.getDate()} ${MESES[fecha.getMonth()]} ${fecha.getFullYear()}`;
+}
+
+export const MESES_LARGOS = [
+  'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+  'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+];
+
+/** "2026-12-20", "2026-12-22" -> "20–22 dic 2026" (o "30 dic 2026 – 2 ene 2027"). */
+export function formatoRango(desde: string, hasta: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(desde) || !/^\d{4}-\d{2}-\d{2}/.test(hasta)) {
+    return `${desde} – ${hasta}`;
+  }
+  const a = deFechaIso(desde.slice(0, 10));
+  const b = deFechaIso(hasta.slice(0, 10));
+  if (a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth()) {
+    return `${a.getDate()}–${b.getDate()} ${MESES[a.getMonth()]} ${a.getFullYear()}`;
+  }
+  const corta = (f: Date) => `${f.getDate()} ${MESES[f.getMonth()]}`;
+  return a.getFullYear() === b.getFullYear()
+    ? `${corta(a)} – ${corta(b)} ${b.getFullYear()}`
+    : `${corta(a)} ${a.getFullYear()} – ${corta(b)} ${b.getFullYear()}`;
+}
+
+/** "2026-12-20" -> "20 dic". */
+export function formatoFechaCorta(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso;
+  const f = deFechaIso(iso.slice(0, 10));
+  return `${f.getDate()} ${MESES[f.getMonth()]}`;
 }
 
 export function formatoDinero(valor: number | null, moneda = 'USD'): string {

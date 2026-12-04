@@ -6,8 +6,7 @@
  */
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import React from 'react';
-import { Pressable, StyleSheet, Text } from 'react-native';
-import { colores } from '../config';
+import { colores, fuentes } from '../config';
 import type { Cotizacion, Reserva } from '../types';
 import CatalogoScreen from '../screens/CatalogoScreen';
 import ConfirmacionScreen from '../screens/ConfirmacionScreen';
@@ -23,6 +22,7 @@ export type RootStackParamList = {
     alojamientoId: string;
     alojamientoNombre: string;
     ciudad: string | null;
+    imagenUrl: string | null;
     tipoHabitacionCodigo: string;
     tipoHabitacionNombre: string;
     fechaCheckin: string;
@@ -31,7 +31,7 @@ export type RootStackParamList = {
     numHuespedes: number;
     cotizacion: Cotizacion;
   };
-  Voucher: { reserva: Reserva };
+  Voucher: { reserva: Reserva; imagenUrl?: string | null; recienCreada?: boolean };
   MisReservas: undefined;
   Login: undefined;
 };
@@ -42,66 +42,24 @@ export default function AppNavigator() {
   return (
     <Stack.Navigator
       screenOptions={{
-        headerStyle: { backgroundColor: colores.primario },
-        headerTintColor: colores.blanco,
-        headerTitleStyle: { fontWeight: '700' },
+        headerStyle: { backgroundColor: colores.fondo },
+        headerTintColor: colores.texto,
+        headerTitleStyle: { fontFamily: fuentes.titulo, fontSize: 20 },
+        headerShadowVisible: false,
+        headerBackButtonDisplayMode: 'minimal',
         contentStyle: { backgroundColor: colores.fondo },
       }}
     >
-      <Stack.Screen
-        name="Catalogo"
-        component={CatalogoScreen}
-        options={({ navigation }) => ({
-          title: 'Alojamientos',
-          headerRight: () => (
-            <Pressable
-              onPress={() => navigation.navigate('MisReservas')}
-              accessibilityRole="button"
-              accessibilityLabel="Ver mis reservas"
-              hitSlop={10}
-              style={estilos.botonCabecera}
-            >
-              <Text style={estilos.textoCabecera}>Mis reservas</Text>
-            </Pressable>
-          ),
-        })}
-      />
-      <Stack.Screen
-        name="Detalle"
-        component={DetalleScreen}
-        options={({ route }) => ({ title: route.params.nombre })}
-      />
-      <Stack.Screen
-        name="Confirmacion"
-        component={ConfirmacionScreen}
-        options={{ title: 'Confirmar reserva' }}
-      />
+      <Stack.Screen name="Catalogo" component={CatalogoScreen} options={{ headerShown: false, title: 'Explorar' }} />
+      <Stack.Screen name="Detalle" component={DetalleScreen} options={{ headerShown: false }} />
+      <Stack.Screen name="Confirmacion" component={ConfirmacionScreen} options={{ title: 'Confirma tu reserva' }} />
       <Stack.Screen
         name="Voucher"
         component={VoucherQrScreen}
-        options={{ title: 'Tu voucher', headerBackVisible: false, gestureEnabled: false }}
+        options={{ title: 'Tu reserva', headerBackVisible: false, gestureEnabled: false }}
       />
-      <Stack.Screen
-        name="MisReservas"
-        component={MisReservasScreen}
-        options={{ title: 'Mis reservas' }}
-      />
-      <Stack.Screen
-        name="Login"
-        component={LoginScreen}
-        options={{ title: 'Tu cuenta', presentation: 'modal' }}
-      />
+      <Stack.Screen name="MisReservas" component={MisReservasScreen} options={{ title: 'Historial de reservas' }} />
+      <Stack.Screen name="Login" component={LoginScreen} options={{ headerShown: false, presentation: 'modal' }} />
     </Stack.Navigator>
   );
 }
-
-const estilos = StyleSheet.create({
-  botonCabecera: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.6)',
-  },
-  textoCabecera: { color: colores.blanco, fontWeight: '600' },
-});

@@ -10,7 +10,7 @@ export const API_URL = (process.env.EXPO_PUBLIC_API_URL || AZURE_URL).replace(
   '',
 );
 
-/** Colores de la app (azul Booking para cabecera y QR). */
+/** Colores de la app (azul para cabecera y QR). */
 export const colores = {
   primario: '#003580',
   primarioSuave: '#e8eef8',

@@ -32,7 +32,7 @@ export default function VoucherQrScreen({ route, navigation }: Props) {
         {reserva.id && reserva.estado !== 'cancelada' ? (
           <View style={estilos.qr} accessible accessibilityLabel={`Código QR de la reserva ${codigo}`}>
             <QRCode
-              value={`BOOKING-RESERVA:${reserva.id}`}
+              value={`ALOJAMIENTO-RESERVA:${reserva.id}`}
               size={220}
               color={colores.primario}
               backgroundColor="white"

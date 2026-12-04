@@ -155,7 +155,7 @@ export default function LoginScreen({ navigation }: Props) {
                   ? cedulaValida(cedula)
                     ? 'Cédula válida.'
                     : 'Esta cédula no es válida.'
-                  : '10 dígitos. La pide Booking para identificarte.'
+                  : '10 dígitos. La usamos para identificarte como huésped.'
               }
             />
             <Campo

@@ -61,7 +61,7 @@ function cedulaValida(valor: string): boolean {
 
 export default function LoginScreen({ navigation }: Props) {
   const insets = useSafeAreaInsets();
-  const { guardarSesion } = useSession();
+  const { guardarSesion, sesionVencida } = useSession();
   const [modo, setModo] = useState<'login' | 'registro'>('login');
   const [email, setEmail] = useState('');
   const [clave, setClave] = useState('');
@@ -245,6 +245,12 @@ export default function LoginScreen({ navigation }: Props) {
               </View>
             ) : null}
 
+            {sesionVencida && modo === 'login' && !info && !error ? (
+              <Aviso
+                tipo="aviso"
+                texto="Tu sesión venció por seguridad. Inicia sesión de nuevo para continuar donde te quedaste."
+              />
+            ) : null}
             {info ? <Aviso tipo="exito" texto={info} /> : null}
             {error ? <Aviso tipo="error" texto={error} /> : null}
 

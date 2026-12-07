@@ -5,6 +5,10 @@
  * IHC: el cliente revisa todo antes de comprometerse (reconocer en vez de
  * recordar), el botón principal muestra el total exacto y queda fijo abajo,
  * y los errores dicen qué pasó y qué hacer.
+ *
+ * Resiliencia (Semana 16.3): si el servidor falla de forma transitoria la app
+ * reintenta sola con la misma Idempotency-Key y lo dice en pantalla; distingue
+ * "en curso", "resultado incierto", "sesión vencida" y "rechazado".
  */
 import { Ionicons } from '@expo/vector-icons';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -36,7 +40,8 @@ export default function ConfirmacionScreen({ route, navigation }: Props) {
     }),
     [p],
   );
-  const { confirmar, enviando, error, estado } = useConfirmarReserva(payload);
+  const { confirmar, enviando, error, estado, fase, progreso, limpiarAvisoSesion } =
+    useConfirmarReserva(payload);
 
   // El precio cotizado vale ~30 min; después hay que volver a cotizar.
   const venceEn = p.cotizacion.validaHasta ? Date.parse(p.cotizacion.validaHasta) : Number.NaN;
@@ -50,6 +55,12 @@ export default function ConfirmacionScreen({ route, navigation }: Props) {
   useEffect(() => {
     if (estado === 401) void cerrarSesion(); // token vencido: pedir login de nuevo
   }, [estado, cerrarSesion]);
+
+  // Al volver de iniciar sesión, se quita el aviso de sesión vencida. La clave
+  // de idempotencia se conserva: confirmar ahora devuelve el estado real.
+  useEffect(() => {
+    if (sesion) limpiarAvisoSesion();
+  }, [sesion, limpiarAvisoSesion]);
 
   const onConfirmar = async () => {
     const reserva = await confirmar();
@@ -153,7 +164,13 @@ export default function ConfirmacionScreen({ route, navigation }: Props) {
         {vencida ? (
           <Aviso tipo="aviso" texto="El precio cotizado venció. Vuelve atrás para consultar el precio actualizado." />
         ) : null}
-        {error ? <Aviso tipo="error" texto={error} /> : null}
+        {fase === 'reintentando' && progreso ? (
+          <Aviso
+            tipo="aviso"
+            texto={`El servidor está tardando en responder. Reintentando (intento ${progreso.intento} de ${progreso.total})… No cierres la app: tu reserva no se duplicará.`}
+          />
+        ) : null}
+        {error ? <Aviso tipo={fase === 'incierto' || fase === 'sesion' ? 'aviso' : 'error'} texto={error} /> : null}
         {!sesion ? <Aviso texto="Inicia sesión o crea tu cuenta para confirmar la reserva." /> : null}
       </ScrollView>
 
@@ -168,17 +185,36 @@ export default function ConfirmacionScreen({ route, navigation }: Props) {
             <Text style={[estilos.meta, { textAlign: 'center' }]} numberOfLines={1}>
               Reservando como {sesion.usuario.email}
             </Text>
-            <Boton
-              titulo={
-                error && estado !== 403
-                  ? 'Reintentar'
-                  : `Confirmar y pagar ${formatoDinero(c.total, c.moneda)}`
-              }
-              icono={error && estado !== 403 ? 'refresh' : 'lock-closed-outline'}
-              onPress={onConfirmar}
-              cargando={enviando}
-              deshabilitado={estado === 403}
-            />
+            {fase === 'rechazado' && estado !== 403 ? (
+              <Boton
+                titulo="Volver a elegir"
+                icono="arrow-back"
+                variante="contorno"
+                onPress={() => navigation.goBack()}
+              />
+            ) : (
+              <Boton
+                titulo={
+                  fase === 'incierto'
+                    ? 'Reintentar'
+                    : fase === 'reintentando'
+                      ? 'Reintentando…'
+                      : `Confirmar y pagar ${formatoDinero(c.total, c.moneda)}`
+                }
+                icono={fase === 'incierto' ? 'refresh' : 'lock-closed-outline'}
+                onPress={onConfirmar}
+                cargando={enviando}
+                deshabilitado={estado === 403}
+              />
+            )}
+            {fase === 'incierto' ? (
+              <Boton
+                titulo="Revisar Mis reservas"
+                icono="list-outline"
+                variante="contorno"
+                onPress={() => navigation.navigate('MisReservas')}
+              />
+            ) : null}
           </>
         )}
       </View>

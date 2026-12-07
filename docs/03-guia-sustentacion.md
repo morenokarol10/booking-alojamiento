@@ -48,6 +48,18 @@ Solo por HTTPS contra el backend en Azure (`src/api/client.ts`), con JWT en
 Supabase ni RabbitMQ directamente. El token se guarda cifrado con
 `expo-secure-store`.
 
+### 6b. ¿Qué hace la app si se cae la red justo al reservar?
+Reintenta sola hasta 4 veces, con esperas crecientes y aleatorias (backoff
+exponencial + jitter), siempre con la **misma** `Idempotency-Key`. Si el primer
+intento sí llegó al servidor, el backend devuelve esa misma reserva: nunca
+se cobra ni se reserva dos veces. Mientras tanto la pantalla dice
+"Reintentando (intento 2 de 4)", y si se agotan los intentos no dice "falló"
+sino que la reserva **pudo** registrarse y ofrece reintentar o revisar Mis
+reservas. Los errores permanentes (sin cupo, datos inválidos) no se reintentan.
+Si el token vence (401), se pide login y al volver se confirma con la misma
+clave para conocer el estado real.
+**Abrir:** `mobile_react_native/src/utils/reintentos.ts` y `src/hooks/useConfirmarReserva.ts`.
+
 ### 7. ¿La app afecta la integración con Booking?
 No. Usa los mismos endpoints que la web y el mismo inventario compartido;
 cada reserva produce su evento de stock igual que en la web. No se cambió

@@ -3,6 +3,10 @@
  * (POST /api/v1/auth/login); la app solo guarda el token JWT que devuelve, en
  * el almacenamiento cifrado del teléfono (expo-secure-store). No hay claves de
  * Supabase ni secretos en la app.
+ *
+ * Si el servidor rechaza el token con 401 (sesión vencida) en cualquier
+ * pantalla, el cliente HTTP avisa aquí: se cierra la sesión y se marca
+ * `sesionVencida` para que el login explique por qué se pide de nuevo.
  */
 import * as SecureStore from 'expo-secure-store';
 import React, {
@@ -14,13 +18,15 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { SesionApi, setAuthToken } from '../api/client';
+import { SesionApi, setAuthToken, setManejadorSesionVencida } from '../api/client';
 
 const CLAVE = 'sesion_cliente';
 
 interface SessionValue {
   sesion: SesionApi | null;
   cargando: boolean;
+  /** true si la sesión se cerró porque el servidor rechazó el token (401). */
+  sesionVencida: boolean;
   guardarSesion: (sesion: SesionApi) => Promise<void>;
   cerrarSesion: () => Promise<void>;
 }
@@ -45,6 +51,7 @@ async function leer(): Promise<SesionApi | null> {
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [sesion, setSesion] = useState<SesionApi | null>(null);
   const [cargando, setCargando] = useState(true);
+  const [sesionVencida, setSesionVencida] = useState(false);
 
   useEffect(() => {
     void leer().then((guardada) => {
@@ -59,6 +66,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const guardarSesion = useCallback(async (nueva: SesionApi) => {
+    setSesionVencida(false);
     setAuthToken(nueva.token);
     setSesion(nueva);
     await SecureStore.setItemAsync(CLAVE, JSON.stringify(nueva)).catch(() => undefined);
@@ -70,9 +78,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await SecureStore.deleteItemAsync(CLAVE).catch(() => undefined);
   }, []);
 
+  // 401 en cualquier petición con token: cerrar la sesión una sola vez.
+  useEffect(() => {
+    setManejadorSesionVencida(() => {
+      setSesionVencida(true);
+      void cerrarSesion();
+    });
+    return () => setManejadorSesionVencida(null);
+  }, [cerrarSesion]);
+
   const valor = useMemo(
-    () => ({ sesion, cargando, guardarSesion, cerrarSesion }),
-    [sesion, cargando, guardarSesion, cerrarSesion],
+    () => ({ sesion, cargando, sesionVencida, guardarSesion, cerrarSesion }),
+    [sesion, cargando, sesionVencida, guardarSesion, cerrarSesion],
   );
   return <SessionContext.Provider value={valor}>{children}</SessionContext.Provider>;
 }

@@ -19,10 +19,42 @@ import { toReservaEntity } from './entities/reserva.mapper';
 import { CheckinReservaDto } from './dto/checkin-reserva.dto';
 import { CheckOutDto } from './dto/check-out.dto';
 import { StaffCancelReservaDto } from './dto/staff-cancel-reserva.dto';
+import {
+  CircuitBreaker,
+  CircuitOpenError,
+} from '../../common/resilience/circuit-breaker';
+import {
+  Bulkhead,
+  BulkheadRejectedError,
+} from '../../common/resilience/bulkhead';
 
 @Injectable()
 export class ReservationsService {
   private readonly logger = new Logger(ReservationsService.name);
+  /**
+   * Resiliencia de la llamada de check-in hacia Booking Core (Semana 15):
+   * - Circuit Breaker propio de este destino: 5 fallos transitorios seguidos
+   *   (red, timeout, 5xx, 429) lo abren durante 30 s.
+   * - Bulkhead: como máximo 3 check-in simultáneos hacia Booking y 10 en
+   *   espera; si Booking se pone lento no agota los recursos del resto de
+   *   la API (catálogo, reservas web).
+   * Un check-in que no se pudo confirmar queda pendiente y lo reintenta
+   * BookingCheckinRetryScheduler cada 30 s.
+   */
+  private readonly bookingCheckinBreaker = new CircuitBreaker({
+    name: 'Booking Core (check-in)',
+    failureThreshold: 5,
+    halfOpenAfterMs: 30_000,
+    onStateChange: (from, to) =>
+      this.logger.warn(
+        `Circuit Breaker de check-in hacia Booking Core: ${from} -> ${to}.`,
+      ),
+  });
+  private readonly bookingCheckinBulkhead = new Bulkhead({
+    name: 'Booking Core (check-in)',
+    maxConcurrent: 3,
+    maxQueue: 10,
+  });
 
   constructor(
     @Inject(SUPABASE_CLIENT) private readonly supabase: SupabaseClient,
@@ -699,16 +731,29 @@ export class ReservationsService {
       return { ok: false, reason: 'BOOKING_CORE_API_URL debe usar HTTPS' };
     }
     try {
-      const response = await fetch(checkinUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
-        body: JSON.stringify({
-          external_order_id: externalOrderId,
-          estado: 'CONFIRMADO_ASISTIDO',
-          huespedes_reales: realGuests,
-        }),
-        signal: AbortSignal.timeout(10_000),
+      const body = JSON.stringify({
+        external_order_id: externalOrderId,
+        estado: 'CONFIRMADO_ASISTIDO',
+        huespedes_reales: realGuests,
       });
+      const response = await this.bookingCheckinBulkhead.execute(() =>
+        this.bookingCheckinBreaker.execute(async () => {
+          const result = await fetch(checkinUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-API-Key': apiKey,
+            },
+            body,
+            signal: AbortSignal.timeout(10_000),
+          });
+          // Solo los fallos transitorios cuentan para el Circuit Breaker.
+          if (result.status >= 500 || result.status === 429) {
+            throw new BookingTransientError(result.status);
+          }
+          return result;
+        }),
+      );
       // 409: Booking ya tenía registrada esta llegada.
       if (response.ok || response.status === 409) return { ok: true };
       this.logger.warn(
@@ -719,6 +764,29 @@ export class ReservationsService {
         reason: `Booking Core respondió HTTP ${response.status}`,
       };
     } catch (error) {
+      if (error instanceof CircuitOpenError) {
+        return {
+          ok: false,
+          reason:
+            'Booking Core está fallando de forma sostenida (circuito abierto); el check-in se reintentará automáticamente',
+        };
+      }
+      if (error instanceof BulkheadRejectedError) {
+        return {
+          ok: false,
+          reason:
+            'Hay demasiados check-in en curso hacia Booking Core; se reintentará automáticamente',
+        };
+      }
+      if (error instanceof BookingTransientError) {
+        this.logger.warn(
+          `Booking Core respondió ${error.status} al check-in ${externalOrderId}.`,
+        );
+        return {
+          ok: false,
+          reason: `Booking Core respondió HTTP ${error.status}`,
+        };
+      }
       this.logger.warn(
         `No se pudo contactar Booking Core para la orden ${externalOrderId} (${error instanceof Error ? error.name : 'error de red'}).`,
       );
@@ -945,4 +1013,12 @@ export class ReservationsService {
 
 function isDatabaseRow(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Respuesta 5xx o 429 de Booking Core: fallo transitorio que cuenta para el Circuit Breaker. */
+class BookingTransientError extends Error {
+  constructor(readonly status: number) {
+    super(`Booking Core respondió HTTP ${status}.`);
+    this.name = 'BookingTransientError';
+  }
 }

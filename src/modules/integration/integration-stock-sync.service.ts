@@ -11,6 +11,10 @@ import * as amqp from 'amqplib';
 import type { ChannelModel, ConfirmChannel, Message } from 'amqplib';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_CLIENT } from '../../supabase/supabase.module';
+import {
+  CircuitBreaker,
+  CircuitOpenError,
+} from '../../common/resilience/circuit-breaker';
 
 type StockData = {
   alojamientoId?: string;
@@ -26,6 +30,9 @@ type OutboxStockEvent = {
 };
 
 type StockSyncMode = 'rabbitmq' | 'rest' | 'disabled';
+
+/** Cada cuánto se revisa la dead-letter de la Outbox para alertar. */
+const DEAD_LETTER_CHECK_MS = 60_000;
 
 @Injectable()
 export class IntegrationStockSyncService
@@ -43,6 +50,24 @@ export class IntegrationStockSyncService
   private connection?: ChannelModel;
   private channel?: ConfirmChannel;
   private interval?: NodeJS.Timeout;
+  private deadLetterInterval?: NodeJS.Timeout;
+  private deadLetterCheckAvailable = true;
+  /**
+   * Circuit Breaker hacia el endpoint de stock de Booking Core (Semana 15).
+   * 5 fallos transitorios seguidos (red, timeout, HTTP 5xx o 429) lo abren;
+   * mientras está abierto no se reclaman eventos de la Outbox, así no se
+   * gastan reintentos ni se golpea a un servicio caído. A los 30 s deja
+   * pasar un solo evento de prueba.
+   */
+  private readonly bookingStockBreaker = new CircuitBreaker({
+    name: 'Booking Core (stock)',
+    failureThreshold: 5,
+    halfOpenAfterMs: 30_000,
+    onStateChange: (from, to) =>
+      this.logger.warn(
+        `Circuit Breaker de stock hacia Booking Core: ${from} -> ${to}.`,
+      ),
+  });
   private dispatching = false;
   private lastConnectionWarningAt = 0;
   private nextConnectionAttemptAt = 0;
@@ -107,6 +132,7 @@ export class IntegrationStockSyncService
 
   async onModuleDestroy(): Promise<void> {
     if (this.interval) clearInterval(this.interval);
+    if (this.deadLetterInterval) clearInterval(this.deadLetterInterval);
     const channel = this.channel;
     const connection = this.connection;
     this.channel = undefined;
@@ -125,6 +151,43 @@ export class IntegrationStockSyncService
       );
     }, 1000);
     this.interval.unref();
+
+    this.deadLetterInterval = setInterval(() => {
+      void this.checkDeadLetters();
+    }, DEAD_LETTER_CHECK_MS);
+    this.deadLetterInterval.unref();
+  }
+
+  /**
+   * Alerta de la dead-letter (Semana 15.3): una DLQ sin monitoreo es tan
+   * silenciosa como no tenerla. Si hay eventos que agotaron sus reintentos,
+   * se registra un error visible en los logs de Azure/Render.
+   * Si la migración 202612190001 aún no se aplicó, se omite sin fallar.
+   */
+  private async checkDeadLetters(): Promise<void> {
+    if (!this.deadLetterCheckAvailable) return;
+    try {
+      const { data, error } = await this.supabase.rpc(
+        'count_alojamiento_stock_dead_letter',
+      );
+      if (error) {
+        this.deadLetterCheckAvailable = false;
+        this.logger.warn(
+          `No se pudo revisar la dead-letter de stock (${error.code ?? 'sin código'}); ¿falta aplicar la migración 202612190001?`,
+        );
+        return;
+      }
+      const total = typeof data === 'number' ? data : Number(data ?? 0);
+      if (total > 0) {
+        this.logger.error(
+          `ALERTA DLQ: ${total} evento(s) de stock agotaron sus reintentos y están en dead-letter. Revisa la vista v_outbox_dead_letter en Supabase.`,
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo revisar la dead-letter de stock: ${this.errorMessage(error)}`,
+      );
+    }
   }
 
   private async dispatch(): Promise<void> {
@@ -135,10 +198,18 @@ export class IntegrationStockSyncService
       const channel =
         this.mode === 'rabbitmq' ? await this.getChannel() : undefined;
       if (this.mode === 'rabbitmq' && !channel) return;
+      // Circuito abierto: Booking Core está fallando de forma sostenida.
+      // No se reclaman eventos, así quedan intactos en la Outbox.
+      if (this.mode === 'rest' && this.bookingStockBreaker.isOpen()) return;
+      // En semiabierto solo se prueba con UN evento.
+      const limit =
+        this.mode === 'rest' && this.bookingStockBreaker.state === 'HALF_OPEN'
+          ? 1
+          : 10;
 
       const { data, error } = await this.supabase.rpc(
         'claim_alojamiento_stock_outbox',
-        { p_limit: 10 },
+        { p_limit: limit },
       );
       if (error) {
         throw new ServiceUnavailableException(
@@ -158,9 +229,11 @@ export class IntegrationStockSyncService
           await this.markDelivered(row.id, true);
         } catch (error) {
           await this.markDelivered(row.id, false, this.errorMessage(error));
-          this.logger.error(
-            `No se pudo sincronizar el evento de stock ${row.id}: ${this.errorMessage(error)}`,
-          );
+          if (!(error instanceof CircuitOpenError)) {
+            this.logger.error(
+              `No se pudo sincronizar el evento de stock ${row.id}: ${this.errorMessage(error)}`,
+            );
+          }
         }
       }
     } finally {
@@ -268,19 +341,31 @@ export class IntegrationStockSyncService
       throw new Error('El evento de stock contiene datos incompletos.');
     }
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-API-Key': apiKey,
-      },
-      body: JSON.stringify({
-        item_id: `${data.alojamientoId}:${data.tipoHabitacionCodigo}`,
-        available_units: data.unidadesDisponibles,
-        date: data.fecha,
-        reason: data.reason,
-      }),
-      signal: AbortSignal.timeout(10_000),
+    const body = JSON.stringify({
+      item_id: `${data.alojamientoId}:${data.tipoHabitacionCodigo}`,
+      available_units: data.unidadesDisponibles,
+      date: data.fecha,
+      reason: data.reason,
+    });
+    // Solo los fallos transitorios (red, timeout, 5xx, 429) cuentan para el
+    // Circuit Breaker; un 4xx significa que Booking responde y rechazó el
+    // dato, así que no indica que el servicio esté caído.
+    const response = await this.bookingStockBreaker.execute(async () => {
+      const result = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': apiKey,
+        },
+        body,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (result.status >= 500 || result.status === 429) {
+        throw new Error(
+          `Booking stock endpoint returned HTTP ${result.status}.`,
+        );
+      }
+      return result;
     });
     if (!response.ok) {
       throw new Error(

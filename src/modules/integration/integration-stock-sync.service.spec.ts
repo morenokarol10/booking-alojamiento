@@ -184,4 +184,105 @@ describe('IntegrationStockSyncService', () => {
         }),
     ).toThrow('must use HTTPS');
   });
+
+  describe('resiliencia hacia Booking Core (Semana 15)', () => {
+    const stockEvent = {
+      id: 'outbox-event-cb',
+      data: {
+        alojamientoId: 'HTL-QUITO-001',
+        tipoHabitacionCodigo: 'SUITE_DELUXE',
+        fecha: '2026-11-09',
+        unidadesDisponibles: 3,
+        reason: 'ORDER_CREATED',
+      },
+    };
+
+    function createRestService(rpc: jest.Mock) {
+      const values: Record<string, string> = {
+        STOCK_SYNC_MODE: 'rest',
+        API_KEY: 'integration-secret',
+      };
+      return new IntegrationStockSyncService(
+        { rpc } as unknown as SupabaseClient,
+        { get: (name: string) => values[name] } as ConfigService,
+      );
+    }
+
+    it('abre el circuito tras 5 fallos transitorios y deja de llamar a Booking', async () => {
+      const service = createRestService(jest.fn());
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue({ ok: false, status: 503 } as Response);
+
+      for (let i = 0; i < 5; i += 1) {
+        await expect(service['publishRest'](stockEvent)).rejects.toThrow(
+          'HTTP 503',
+        );
+      }
+      expect(service['bookingStockBreaker'].state).toBe('OPEN');
+
+      await expect(service['publishRest'](stockEvent)).rejects.toThrow(
+        'Circuito abierto',
+      );
+      expect(fetch).toHaveBeenCalledTimes(5);
+    });
+
+    it('no abre el circuito por rechazos 4xx, porque Booking sí está respondiendo', async () => {
+      const service = createRestService(jest.fn());
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue({ ok: false, status: 400 } as Response);
+
+      for (let i = 0; i < 6; i += 1) {
+        await expect(service['publishRest'](stockEvent)).rejects.toThrow(
+          'HTTP 400',
+        );
+      }
+      expect(service['bookingStockBreaker'].state).toBe('CLOSED');
+    });
+
+    it('con el circuito abierto no reclama eventos de la Outbox', async () => {
+      const rpc = jest.fn();
+      const service = createRestService(rpc);
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('ECONNRESET'));
+      for (let i = 0; i < 5; i += 1) {
+        await service['publishRest'](stockEvent).catch(() => undefined);
+      }
+
+      await service['dispatch']();
+
+      expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it('alerta cuando hay eventos en la dead-letter', async () => {
+      const rpc = jest.fn().mockResolvedValue({ data: 2, error: null });
+      const service = createRestService(rpc);
+      const logError = jest
+        .spyOn(service['logger'], 'error')
+        .mockImplementation(() => undefined);
+
+      await service['checkDeadLetters']();
+
+      expect(rpc).toHaveBeenCalledWith('count_alojamiento_stock_dead_letter');
+      expect(logError).toHaveBeenCalledWith(
+        expect.stringContaining('ALERTA DLQ: 2 evento(s)'),
+      );
+    });
+
+    it('no falla si la migración de dead-letter aún no está aplicada', async () => {
+      const rpc = jest.fn().mockResolvedValue({
+        data: null,
+        error: { code: 'PGRST202' },
+      });
+      const service = createRestService(rpc);
+      jest.spyOn(service['logger'], 'warn').mockImplementation(() => undefined);
+
+      await service['checkDeadLetters']();
+      await service['checkDeadLetters']();
+
+      expect(rpc).toHaveBeenCalledTimes(1);
+    });
+  });
 });

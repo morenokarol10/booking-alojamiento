@@ -9,6 +9,10 @@
  *  - Crear reserva ............. POST /api/v1/reservas  (JWT + Idempotency-Key)
  *  - Mis reservas .............. GET  /api/v1/reservas/mis-reservas (JWT)
  *  - Cancelar .................. POST /api/v1/reservas/:id/cancelar (JWT)
+ *
+ * Resiliencia (Semanas 15 y 16): las lecturas y la creación de la reserva se
+ * reintentan solas ante fallos transitorios (ver utils/reintentos.ts). La
+ * cancelación NO se reintenta sola: no lleva clave de idempotencia.
  */
 import { AxiosError, create, isAxiosError } from 'axios';
 import * as Crypto from 'expo-crypto';
@@ -29,6 +33,13 @@ import {
   ServicioItem,
   Usuario,
 } from '../types';
+import {
+  conReintentos,
+  esFalloTransitorio,
+  OpcionesReintento,
+  REINTENTO_LECTURA,
+  REINTENTO_RESERVA,
+} from '../utils/reintentos';
 
 const TIMEOUT_LECTURA = 20_000;
 const TIMEOUT_RESERVA = 45_000; // reservas y cancelaciones
@@ -54,6 +65,33 @@ apiClient.interceptors.request.use((config) => {
   }
   return config;
 });
+
+// Sesión vencida (Semana 16.3): si el servidor rechaza el token con 401, se
+// avisa a SessionContext para que cierre la sesión y pida login de nuevo.
+let alVencerSesion: (() => void) | null = null;
+export function setManejadorSesionVencida(manejador: (() => void) | null) {
+  alVencerSesion = manejador;
+}
+
+apiClient.interceptors.response.use(undefined, (error: unknown) => {
+  if (
+    isAxiosError(error) &&
+    error.response?.status === 401 &&
+    error.config?.headers?.has('Authorization')
+  ) {
+    alVencerSesion?.();
+  }
+  return Promise.reject(error);
+});
+
+/** Tipo de fallo, para que cada pantalla muestre el mensaje correcto. */
+export type TipoFallo = 'sesion' | 'prohibido' | 'transitorio' | 'permanente';
+export function clasificarFallo(e: unknown): TipoFallo {
+  const status = estadoHttp(e);
+  if (status === 401) return 'sesion';
+  if (status === 403) return 'prohibido';
+  return esFalloTransitorio(e) ? 'transitorio' : 'permanente';
+}
 
 /** Código HTTP de un error de axios (undefined si fue de red o timeout). */
 export function estadoHttp(e: unknown): number | undefined {
@@ -83,14 +121,20 @@ export function mensajeDeError(e: unknown): string {
 /** Catálogo. Lanza el error: la PANTALLA decide qué mostrar. */
 export async function getCatalogo(ciudad?: string): Promise<ServicioItem[]> {
   const params = ciudad?.trim() ? { ciudad: ciudad.trim() } : undefined;
-  const { data } = await apiClient.get('/api/v1/alojamientos', { params });
+  const { data } = await conReintentos(
+    () => apiClient.get('/api/v1/alojamientos', { params }),
+    REINTENTO_LECTURA,
+  );
   return extraerLista(data)
     .map(normalizarServicioItem)
     .filter((item) => item.id !== '');
 }
 
 export async function getAlojamiento(id: string): Promise<AlojamientoDetalle> {
-  const { data } = await apiClient.get(`/api/v1/alojamientos/${encodeURIComponent(id)}`);
+  const { data } = await conReintentos(
+    () => apiClient.get(`/api/v1/alojamientos/${encodeURIComponent(id)}`),
+    REINTENTO_LECTURA,
+  );
   return normalizarAlojamientoDetalle(extraerObjeto(data));
 }
 
@@ -100,9 +144,13 @@ export async function getDisponibilidad(
   checkin: string,
   checkout: string,
 ): Promise<Record<string, number | null>> {
-  const { data } = await apiClient.get(
-    `/api/v2/alojamientos/${encodeURIComponent(codigoIntegracion)}/availability`,
-    { params: { checkin, checkout } },
+  const { data } = await conReintentos(
+    () =>
+      apiClient.get(
+        `/api/v2/alojamientos/${encodeURIComponent(codigoIntegracion)}/availability`,
+        { params: { checkin, checkout } },
+      ),
+    REINTENTO_LECTURA,
   );
   return normalizarDisponibilidad(data);
 }
@@ -190,21 +238,34 @@ export interface SolicitudReserva {
   cotizacionId: string;
 }
 
-/** Reserva atómica con la clave de idempotencia del intento actual (§5.1). */
+/**
+ * Reserva atómica con la clave de idempotencia del intento actual (§5.1).
+ * Ante un fallo transitorio se reintenta sola con LA MISMA clave: si el
+ * primer intento sí llegó a registrarse, el backend devuelve esa misma
+ * reserva en lugar de crear otra.
+ */
 export async function crearReserva(
   payload: SolicitudReserva,
   idempotencyKey: string,
+  alReintentar?: OpcionesReintento['alReintentar'],
 ): Promise<Reserva> {
-  const { data } = await apiClient.post(
-    '/api/v1/reservas',
-    { ...payload, metodoPagoSimulado: 'tarjeta' },
-    { timeout: TIMEOUT_RESERVA, headers: { 'Idempotency-Key': idempotencyKey } },
+  const { data } = await conReintentos(
+    () =>
+      apiClient.post(
+        '/api/v1/reservas',
+        { ...payload, metodoPagoSimulado: 'tarjeta' },
+        { timeout: TIMEOUT_RESERVA, headers: { 'Idempotency-Key': idempotencyKey } },
+      ),
+    { ...REINTENTO_RESERVA, alReintentar },
   );
   return normalizarReserva(extraerObjeto(data));
 }
 
 export async function getMisReservas(): Promise<Reserva[]> {
-  const { data } = await apiClient.get('/api/v1/reservas/mis-reservas');
+  const { data } = await conReintentos(
+    () => apiClient.get('/api/v1/reservas/mis-reservas'),
+    REINTENTO_LECTURA,
+  );
   return extraerLista(data).map(normalizarReserva);
 }
 

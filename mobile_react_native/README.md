@@ -69,3 +69,19 @@ src/utils/fechas.ts             Noches, hora de Ecuador, reglas de cancelación
 src/navigation/AppNavigator.tsx Stack: Catálogo → Detalle → Confirmación → Voucher (+ Mis reservas, Login)
 src/screens/*.tsx               Pantallas
 ```
+
+## Resiliencia de la app (Semanas 15 y 16)
+
+| Situación | Qué hace la app | Archivo |
+| :--- | :--- | :--- |
+| Red caída, timeout o HTTP 408/425/429/5xx | Reintenta sola con backoff exponencial + jitter (lecturas: 3 intentos; reserva: 4) y respeta `Retry-After` | `src/utils/reintentos.ts` |
+| Error permanente (400, 403, 404, 409, 422) | No reintenta: muestra el motivo y ofrece "Volver a elegir" | `src/hooks/useConfirmarReserva.ts` |
+| Reserva en reintento | Muestra "Reintentando (intento 2 de 4)… tu reserva no se duplicará" | `src/screens/ConfirmacionScreen.tsx` |
+| Se agotan los reintentos | Estado **incierto**: avisa que la reserva pudo registrarse y ofrece Reintentar (misma `Idempotency-Key`, sin duplicar) o revisar Mis reservas | `useConfirmarReserva.ts` |
+| Token vencido (401) | Cierra la sesión en cualquier pantalla, el login explica el motivo y, al volver, la confirmación se repite con la misma clave para obtener el estado real | `src/api/client.ts`, `src/auth/SessionContext.tsx` |
+| Cancelar reserva | **No** se reintenta sola: no lleva clave de idempotencia | `src/api/client.ts` |
+
+La regla clave: solo se reintenta lo idempotente. Las lecturas (GET) lo son
+siempre; la creación de la reserva lo es porque viaja siempre con la misma
+`Idempotency-Key` y el backend la guarda en `reservas_marketplace_idempotencia`.
+

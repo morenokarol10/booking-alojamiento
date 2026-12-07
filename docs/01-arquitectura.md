@@ -63,7 +63,7 @@ flowchart TB
 | Capa | Responsabilidad | Dónde está |
 | :--- | :--- | :--- |
 | 1 · Canales | Interfaces para personas y sistemas | `public/`, `mobile_react_native/`, Booking |
-| 2 · Borde | Autenticar, autorizar y validar antes de entrar | `src/modules/auth/*.guard.ts`, `integration-auth.guard.ts`, `ValidationPipe` en `src/main.ts` |
+| 2 · Borde | Correlation-ID en cada petición, rate-limiting en `/api/v1`, autenticar, autorizar y validar antes de entrar | `src/common/http/`, `src/modules/auth/*.guard.ts`, `integration-auth.guard.ts`, `ValidationPipe` en `src/main.ts` |
 | 3 · Servicios | Lógica de negocio por dominio (un módulo por capacidad) | `src/modules/*` |
 | 4 · Mediación | Enrutar, transformar y publicar eventos con garantía de entrega | `src/modules/integration/integration-stock-sync.service.ts` + `integracion_outbox` |
 | 5 · Datos | Persistencia, autenticación y seguridad por fila | Supabase, `database/` |
@@ -125,13 +125,13 @@ mismo inventario** y nunca se vende dos veces la misma habitación.
 | 5 | Message Translator | Mappers camelCase ↔ snake_case y conversión al formato `item_id`/`available_units` de Booking |
 | 5 | Colas y tópicos (RabbitMQ) | Exchange `booking.events`, routing key `stock.updated`, mensajes persistentes y publisher confirms |
 | 6 | Saga y compensación | Crear orden ↔ cancelar libera stock (`integration-order.service.ts`) |
-| 6 | Correlation ID | `X-Correlation-Id` enviado por la app y devuelto por las órdenes v2 |
+| 6 | Correlation ID | `X-Correlation-ID` en todas las peticiones (`src/common/http/correlation-id.middleware.ts`): lo envía la app, lo respeta o genera el backend y viaja hasta Booking |
 | 6 | Transactional Outbox | `integracion_outbox` escrita en la misma transacción que la reserva |
 | 7 | Contratos y compatibilidad | Cambios aditivos (campos opcionales, migraciones que no borran columnas) |
 | 7 | Canonical Data Model | Cédula/RUC/pasaporte validados igual para todos (`integration-document-validator.ts`), dinero como string decimal |
-| 8 | API Gateway / BFF | Booking actúa como Gateway externo; para web y app, NestJS es el **único punto de entrada** (no hay Kong propio) |
+| 8 | API Gateway / BFF | Booking actúa como Gateway externo; para web y app, NestJS es el **único punto de entrada** y aplica en el borde lo que haría un Gateway: rate-limiting por IP (300/min en `/api/v1`, 10/min en login y registro, con `RateLimit-*` y `Retry-After`) y correlation-id (`src/common/http/`) |
 | 9 | Pruebas | `*.spec.ts` unitarias por servicio, `test/app.e2e-spec.ts`, smoke real `npm run test:e2e:booking` |
-| 10 | Observabilidad | Health con semáforo GREEN/YELLOW/RED, logs con `Logger`, `attempts`/`last_error` en la Outbox, correlation-id (sin OpenTelemetry/Jaeger) |
+| 10 | Observabilidad | Health con semáforo GREEN/YELLOW/RED; `X-Correlation-ID` en todas las peticiones, propagado a Booking (check-in, REST de stock y propiedad `correlationId` de RabbitMQ); una línea de log por petición con método, ruta, estado, duración e ID; `attempts`/`last_error` en la Outbox (sin OpenTelemetry/Jaeger) |
 | 11 | Seguridad | JWT + roles, API Key/OAuth entre sistemas, HTTPS y `amqps://` obligatorios en producción, RLS en Supabase, token de la app en `expo-secure-store`, secretos solo en variables de entorno |
 | 12 | Interoperabilidad semántica | El catálogo responde, según la cabecera `Accept`, en JSON normal, **JSON-LD** de schema.org (`Hotel`, `Offer`, `PostalAddress`, `GeoCoordinates`) o **HAL** con `_links` a disponibilidad, cotizar y reservar (`src/modules/accommodations/hypermedia/`) |
 | 15 | Resiliencia | Idempotencia persistida, Retry con backoff + jitter, dead-letter con alerta, Circuit Breaker y Bulkhead hacia Booking (`src/common/resilience/`) |

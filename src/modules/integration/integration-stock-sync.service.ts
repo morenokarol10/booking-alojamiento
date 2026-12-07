@@ -26,6 +26,8 @@ type StockData = {
 
 type OutboxStockEvent = {
   id: string;
+  /** ID de la petición que originó el cambio (si se registró). */
+  correlation_id?: string | null;
   data: StockData;
 };
 
@@ -356,6 +358,9 @@ export class IntegrationStockSyncService
         headers: {
           'Content-Type': 'application/json',
           'X-API-Key': apiKey,
+          ...(event.correlation_id
+            ? { 'X-Correlation-ID': event.correlation_id }
+            : {}),
         },
         body,
         signal: AbortSignal.timeout(10_000),
@@ -436,6 +441,9 @@ export class IntegrationStockSyncService
           deliveryMode: 2,
           mandatory: true,
           messageId: event.id,
+          ...(event.correlation_id
+            ? { correlationId: event.correlation_id }
+            : {}),
           type: this.routingKey,
         },
         (error) => {

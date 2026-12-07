@@ -85,6 +85,8 @@ describe('ReservationsService in-person check-in', () => {
         headers: {
           'Content-Type': 'application/json',
           'X-API-Key': 'server-secret',
+          // Fuera de una petición HTTP se genera un ID nuevo para la traza.
+          'X-Correlation-ID': expect.stringMatching(/^[0-9a-f-]{36}$/),
         },
         body: JSON.stringify({
           external_order_id: externalOrderId,

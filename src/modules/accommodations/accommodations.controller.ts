@@ -8,6 +8,8 @@ import {
   Post,
   Put,
   Query,
+  Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -18,6 +20,7 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiProduces,
   ApiQuery,
   ApiResponse,
   ApiTags,
@@ -25,6 +28,7 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
+import type { Request, Response } from 'express';
 import { IsNumber, IsOptional, IsString, Min } from 'class-validator';
 import { AccommodationsService } from './accommodations.service';
 import { Roles } from '../auth/auth.decorators';
@@ -37,6 +41,22 @@ import {
   AlojamientoResponseDto,
   AlojamientosResponseDto,
 } from './dto/alojamiento-response.dto';
+import {
+  baseUrlDesde,
+  MEDIA_TYPES,
+  negociarFormato,
+  toHal,
+  toHalColeccion,
+  toJsonLd,
+  toJsonLdColeccion,
+} from './hypermedia/alojamiento-hypermedia';
+
+/** Representaciones disponibles por negociación de contenido (Semana 12). */
+const FORMATOS_LECTURA = [
+  MEDIA_TYPES.json,
+  MEDIA_TYPES['ld+json'],
+  MEDIA_TYPES['hal+json'],
+];
 
 class AlojamientoFiltersDto {
   @IsOptional()
@@ -56,7 +76,12 @@ export class AccommodationsController {
   constructor(private readonly accommodationsService: AccommodationsService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Listar y filtrar alojamientos' })
+  @ApiOperation({
+    summary: 'Listar y filtrar alojamientos',
+    description:
+      'Accept: application/json (por defecto), application/ld+json (schema.org) o application/hal+json (con _links).',
+  })
+  @ApiProduces(...FORMATOS_LECTURA)
   @ApiQuery({ name: 'ciudad', required: false, example: 'Quito' })
   @ApiQuery({ name: 'precioMaximo', required: false, example: 120 })
   @ApiOkResponse({
@@ -65,15 +90,32 @@ export class AccommodationsController {
   })
   @ApiBadRequestResponse({ description: 'Los filtros no son válidos.' })
   @ApiResponse({ status: 500, description: 'Error al consultar Supabase.' })
-  findAll(@Query() filters: AlojamientoFiltersDto) {
-    return this.accommodationsService.findAll(
+  async findAll(
+    @Query() filters: AlojamientoFiltersDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const resultado = await this.accommodationsService.findAll(
       filters.ciudad,
       filters.precioMaximo,
     );
+    const formato = negociarFormato(request.headers.accept);
+    response.vary('Accept');
+    if (formato === 'json') return resultado;
+
+    response.type(MEDIA_TYPES[formato]);
+    return formato === 'hal+json'
+      ? toHalColeccion(resultado.data, request.originalUrl)
+      : toJsonLdColeccion(resultado.data, baseUrlDesde(request.headers));
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Consultar el detalle de un alojamiento' })
+  @ApiOperation({
+    summary: 'Consultar el detalle de un alojamiento',
+    description:
+      'Accept: application/json (por defecto), application/ld+json (schema.org Hotel/Offer) o application/hal+json (con _links a disponibilidad, cotizar y reservar).',
+  })
+  @ApiProduces(...FORMATOS_LECTURA)
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({
     description: 'Alojamiento encontrado.',
@@ -84,8 +126,20 @@ export class AccommodationsController {
   })
   @ApiNotFoundResponse({ description: 'Alojamiento no encontrado.' })
   @ApiResponse({ status: 500, description: 'Error al consultar Supabase.' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.accommodationsService.findOne(id);
+  async findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const resultado = await this.accommodationsService.findOne(id);
+    const formato = negociarFormato(request.headers.accept);
+    response.vary('Accept');
+    if (formato === 'json') return resultado;
+
+    response.type(MEDIA_TYPES[formato]);
+    return formato === 'hal+json'
+      ? toHal(resultado.data)
+      : toJsonLd(resultado.data, baseUrlDesde(request.headers));
   }
 
   @Post()

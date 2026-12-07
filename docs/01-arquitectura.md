@@ -133,6 +133,7 @@ mismo inventario** y nunca se vende dos veces la misma habitación.
 | 9 | Pruebas | `*.spec.ts` unitarias por servicio, `test/app.e2e-spec.ts`, smoke real `npm run test:e2e:booking` |
 | 10 | Observabilidad | Health con semáforo GREEN/YELLOW/RED, logs con `Logger`, `attempts`/`last_error` en la Outbox, correlation-id (sin OpenTelemetry/Jaeger) |
 | 11 | Seguridad | JWT + roles, API Key/OAuth entre sistemas, HTTPS y `amqps://` obligatorios en producción, RLS en Supabase, token de la app en `expo-secure-store`, secretos solo en variables de entorno |
+| 12 | Interoperabilidad semántica | El catálogo responde, según la cabecera `Accept`, en JSON normal, **JSON-LD** de schema.org (`Hotel`, `Offer`, `PostalAddress`, `GeoCoordinates`) o **HAL** con `_links` a disponibilidad, cotizar y reservar (`src/modules/accommodations/hypermedia/`) |
 | 15 | Resiliencia | Idempotencia persistida, Retry con backoff + jitter, dead-letter con alerta, Circuit Breaker y Bulkhead hacia Booking (`src/common/resilience/`) |
 
 ## 6. Patrones de integración (Hohpe & Woolf) presentes

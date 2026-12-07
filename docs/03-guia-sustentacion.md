@@ -69,6 +69,21 @@ ninguna ruta ni contrato del backend.
 Dos OpenAPI (integración v2 y producto v1) y dos `.proto` de diseño. Están
 en `contracts/` y se publican en `/api/docs`. **Abrir:** `contracts/README.md`.
 
+### 8b. ¿Qué estándares de interoperabilidad semántica aplicaste?
+El catálogo (`GET /api/v1/alojamientos` y `/:id`) usa **negociación de
+contenido** con la cabecera `Accept`:
+- `application/json` (por defecto): la respuesta de siempre; nadie se rompe.
+- `application/ld+json`: **JSON-LD** con schema.org (`Hotel`, `Offer`,
+  `PostalAddress`, `GeoCoordinates`, `HotelRoom`). Cualquier sistema que
+  conozca schema.org entiende cada campo sin leer nuestra documentación.
+  Los precios van como texto decimal (`"66.00"`) con `priceCurrency` ISO 4217,
+  para no perder precisión.
+- `application/hal+json`: **HAL** con `_links` a disponibilidad, cotizar y
+  reservar; el cliente navega sin construir URLs a mano.
+La respuesta incluye `Vary: Accept` para que ningún caché mezcle formatos.
+**Abrir:** `src/modules/accommodations/hypermedia/alojamiento-hypermedia.ts`.
+**Probar:** `curl -H "Accept: application/ld+json" https://…/api/v1/alojamientos/{id}`
+
 ### 9. ¿Cómo versionas sin romper a los consumidores?
 Versión en la URL (`/api/v1`, `/api/v2`) y solo cambios aditivos. Ejemplo:
 la normalización 3FN agregó tablas sin borrar las columnas que ya usa la API.

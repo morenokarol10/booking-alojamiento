@@ -1,5 +1,11 @@
 # Módulo de Alojamientos (Booking Prototipo)
 
+> 📚 **Guía rápida:** la arquitectura, el mapa "¿dónde está cada cosa?"
+> (incluido el **bus**), la auditoría Reto 2 → Reto 3 y la guía de
+> sustentación están en [docs/](./docs/README.md).
+> El bus está en [src/modules/integration/](./src/modules/integration/README.md)
+> y la app móvil del Reto 3 en [mobile_react_native/](./mobile_react_native/README.md).
+
 Booking Prototipo es una aplicación de reservas de alojamientos desarrollada
 como proyecto integrador. Su propósito es permitir explorar alojamientos,
 gestionar cuentas y reservas, y administrar la operación desde una interfaz web.
@@ -289,7 +295,7 @@ servicio remoto esté disponible.
 | 2 | Sistema de administración funcional | **Implementado en código**; operación pública no verificada | [public/admin/](./public/admin/), [controlador admin](./src/modules/admin/admin.controller.ts), rutas protegidas por `admin` |
 | 3 | Marketplace web funcional | **Implementado en código**; operación pública no verificada | [public/](./public/), catálogo, filtros, perfil y flujo de reserva |
 | 4 | APIs implementadas y documentadas con Swagger/OpenAPI | **Rutas Alojamientos v2 prioritarias implementadas en código**; operación pública no verificada | [módulo de integración](./src/modules/integration/), [OpenAPI GDS](./contracts/alojamientos-openapi-v2.yaml) |
-| 5 | Base de datos en la nube (Supabase/PostgreSQL) | **Esquema y acceso implementados**; conexión de producción no verificada; 3FN estricta no acreditada | [database/schema.sql](./database/schema.sql), migraciones de [database/migrations/](./database/migrations/) |
+| 5 | Base de datos en la nube (Supabase/PostgreSQL) | **Esquema y acceso implementados**; 3FN de proveedores, servicios e imágenes resuelta con la migración `202612180001` (debe aplicarse en Supabase) | [database/schema.sql](./database/schema.sql), migraciones de [database/migrations/](./database/migrations/) |
 | 6 | Diseño API-First y preparación para integración | **Implementado para los flujos prioritarios v2**; el usuario reporta la migración aplicada, pendiente verificar el esquema y conectividad | [contrato](./contracts/alojamientos-openapi-v2.yaml), [módulos de integración](./src/modules/integration/) |
 | 7 | Contratos y endpoints para interoperabilidad | **Implementados en código**: salud, catálogo, búsqueda, cotización, órdenes idempotentes, eventos y snapshot de inventario; operación externa no verificada | [controladores v2](./src/modules/integration/), [OpenAPI GDS](./contracts/alojamientos-openapi-v2.yaml) |
 | 8 | Diseño preliminar EDA o registro de eventos | **Outbox transaccional y sincronización de stock REST/AMQP implementados en código**; credenciales, despliegue y recepción de Booking aún deben configurarse y probarse | [migración v2](./database/migrations/202611080001_alojamientos_v2_core.sql), [servicio de stock](./src/modules/integration/integration-stock-sync.service.ts) |
@@ -317,15 +323,17 @@ servicio remoto esté disponible.
    añade la base de datos para el contrato v2 (tipos de habitación, inventario
    diario, cotizaciones, idempotencia y outbox); debe aplicarse en Supabase antes
    de habilitar esas operaciones. El SQL aún debe validarse contra una base de
-   prueba Supabase antes del despliegue. `proveedor_id` sigue siendo un UUID sin tabla `proveedores` ni clave
+   prueba Supabase antes del despliegue. `proveedor_id` sigue siendo un UUID sin tabla `proveedores_alojamiento` ni clave
    foránea en el esquema base.
 3. `servicios` y `urls_imagenes` son arreglos PostgreSQL `TEXT[]`, no JSONB ni
    tablas relacionales propias. La API conserva `imagenes` en camelCase y el
    mapper lo traduce a `urls_imagenes`. Las coordenadas del alojamiento se
    almacenan en las columnas numéricas `latitud` y `longitud`; el payload de
    eventos sí es `JSONB`.
-   Esta decisión del prototipo significa que no se debe presentar el esquema
-   como normalizado estrictamente en 3FN.
+   La migración `202612180001_normalizacion_3fn.sql` agrega las tablas
+   normalizadas (`proveedores_alojamiento`, `catalogo_servicios`, `alojamiento_servicios`,
+   `alojamiento_imagenes`) y la clave foránea del proveedor; los arreglos
+   quedan como caché sincronizada por trigger para no romper la API.
 4. El pago es una simulación local. No hay cobro real ni integración con
    pasarela de pagos.
 5. El flujo anterior `/api/v1/reservas` conserva un log de eventos separado.
@@ -442,7 +450,7 @@ Si el usuario administrador fue eliminado, el script de rescate
 [scripts/crear-admin-rescate.mjs](./scripts/crear-admin-rescate.mjs) lo vuelve
 a crear con correo confirmado y rol `admin`, o actualiza el usuario si ya
 existe. Lee las credenciales exclusivamente desde el `.env` local ignorado por
-Git y sincroniza `id`/`role` en `public.usuarios` y `public.proveedores` cuando
+Git y sincroniza `id`/`role` en `public.usuarios` y `public.proveedores_alojamiento` cuando
 esas tablas aceptan ambas columnas:
 
 ```powershell
@@ -729,14 +737,15 @@ Entidades de la aplicación:
 - **EventosLog:** registro JSONB de eventos del dominio; no tiene FK a la
   reserva para admitir eventos de integración de distintos dominios.
 
-**Nota de normalización:** no hay tabla `proveedores` en este esquema y
-`proveedor_id` no declara FK. `servicios` y `urls_imagenes` son columnas
-PostgreSQL `TEXT[]`; `alojamientos.latitud` y `alojamientos.longitud` son
-columnas numéricas y `eventos_log.payload` es JSONB. Por lo tanto, el esquema no demuestra
-normalización estricta en 3FN. Para afirmar
-3FN, una iteración deberá crear entidades/tablas de proveedores, servicios e
-imágenes con relaciones y migrar los datos, manteniendo aparte el snapshot
-transaccional que se requiera en una reserva.
+**Nota de normalización:** el esquema base guardaba `servicios` y
+`urls_imagenes` como listas dentro de una columna (`TEXT[]` o JSON) y `proveedor_id` sin tabla ni FK. La migración
+[202612180001_normalizacion_3fn.sql](./database/migrations/202612180001_normalizacion_3fn.sql)
+crea `proveedores_alojamiento`, `catalogo_servicios`, `alojamiento_servicios` (muchos a
+muchos) y `alojamiento_imagenes`, migra los datos existentes, agrega la FK
+`alojamientos_proveedor_fk` y la vista `v_alojamientos_normalizado`. Los
+arreglos se mantienen como caché de lectura sincronizada por trigger para no
+cambiar la API ni a sus consumidores. `eventos_log.payload` sigue siendo JSONB
+porque guarda mensajes de distintos dominios.
 
 El script aplica RLS a las tablas públicas: el catálogo es legible, los
 favoritos quedan limitados a `auth.uid()`, y las escrituras directas de
@@ -788,31 +797,38 @@ usa esta Outbox.
 
 ```text
 .
+├── docs/                          # arquitectura, mapa del proyecto, auditoría y guía
 ├── contracts/
 │   ├── alojamientos-openapi-v2.yaml       # contrato específico de integración
-│   └── booking-ec-project.openapi.yaml    # contrato de la API del producto
+│   ├── booking-ec-project.openapi.yaml    # contrato de la API del producto
+│   └── inventory.proto, alojamientos.proto # contratos gRPC de diseño
 ├── database/
 │   ├── schema.sql                 # esquema inicial, políticas y semillas
-│   └── migrations/                # evolución del modelo y seguridad
+│   ├── migrations/                # evolución del modelo, seguridad y 3FN
+│   └── architecture/              # diseño de 7 microservicios (no aplicado)
 ├── public/
 │   ├── index.html, app.js, ...    # Marketplace
 │   ├── auth-client.js
 │   ├── login/                     # acceso y registro
 │   └── admin/                     # Panel Admin
-├── scripts/
-│   ├── seed-admin.mjs              # alta/actualización admin explícita
-│   ├── seed-alojamientos.mjs       # alojamientos de prueba
-│   └── seed-usuarios.mjs           # reservas con clientes ficticios
+├── mobile_react_native/           # app móvil Expo del Reto 3
+├── scripts/                       # seeds, smoke E2E y empaquetado Azure
 └── src/
     ├── modules/
-    │   ├── accommodations/        # catálogo CRUD, DTOs y mappers
-    │   ├── reservations/          # reservas y evento de dominio
-    │   ├── admin/                 # consulta de eventos
-    │   └── auth/                  # Supabase Auth y guards de roles
+    │   ├── accommodations/        # catálogo CRUD, favoritos, DTOs y mappers
+    │   ├── reservations/          # reservas, check-in/out, limpieza y eventos
+    │   ├── admin/                 # usuarios y consulta de eventos
+    │   ├── auth/                  # Supabase Auth y guards de roles
+    │   └── integration/           # BUS: API v2, Saga, Outbox y RabbitMQ/REST
+    ├── openapi/                   # unión de los contratos para Swagger
     ├── supabase/                  # clientes Supabase de servidor/Auth
     ├── app.module.ts
     └── main.ts                    # CORS, validación y Swagger
 ```
+
+Cada carpeta principal (`contracts/`, `database/`, `scripts/`,
+`src/modules/integration/`, `mobile_react_native/`) tiene su propio
+`README.md` que explica qué contiene.
 
 Decisiones:
 
@@ -840,8 +856,8 @@ completo y justifica las decisiones que lo implementan:
    cliente y la base de datos registra la reserva.
 3. Muestra cómo los guards de autenticación y rol restringen las operaciones
    administrativas, y cómo Supabase RLS complementa los controles del backend.
-4. Describe las tablas, las claves foráneas, las políticas RLS y las decisiones
-   que impiden afirmar que el esquema actual cumple 3FN estricta.
+4. Describe las tablas, las claves foráneas, las políticas RLS y cómo la
+   migración 3FN separó proveedores, servicios e imágenes sin romper la API.
 5. Distingue el contrato GDS de integración del OpenAPI de la API local; explica
    la Outbox transaccional v2, la publicación RabbitMQ y la diferencia con el
    registro histórico de eventos del flujo anterior.
@@ -924,8 +940,12 @@ este nodo. La alternativa CloudAMQP requiere `STOCK_SYNC_MODE=rabbitmq`.
    Marketplace y Booking bloqueen las mismas habitaciones por noche. Luego
    aplica `202612130001_harden_booking_cancellation.sql` y
    `202612140001_room_checkout_housekeeping.sql` para cerrar cancelaciones,
-   asignar unidades físicas y sincronizar check-out/limpieza. No vuelvas a
-   ejecutar una migración que ya esté aplicada.
+   asignar unidades físicas y sincronizar check-out/limpieza. Después aplica
+   `202612150001_room_types_beds.sql`, `202612160001_admin_cancellation_policy.sql`,
+   `202612170001_perfiles_usuario_cedula.sql` y
+   `202612180001_normalizacion_3fn.sql`. No vuelvas a ejecutar una migración
+   que ya esté aplicada (la de 3FN es idempotente). La lista completa está en
+   [database/README.md](./database/README.md).
 3. La migración v2 requiere la estructura base de `alojamientos` y `reservas`.
    Para el proyecto Supabase que se usará con Azure, el usuario confirmó que
    `202611080001_alojamientos_v2_core.sql` ya se ejecutó. Antes de integrar,
@@ -1012,9 +1032,16 @@ afirmar que el despliegue está operativo.
 - Resolver con la materia la discrepancia entre el YAML GDS oficial y las
   rutas/modelos locales, manteniendo el archivo oficial intacto hasta tener
   aprobación para un contrato complementario.
-- Normalizar proveedores, servicios e imágenes si 3FN es un criterio
-  obligatorio.
-- Añadir Outbox transaccional y broker para entrega confiable de eventos.
+- Aplicar en Supabase la migración
+  [202612180001_normalizacion_3fn.sql](./database/migrations/202612180001_normalizacion_3fn.sql)
+  y comprobarla con
+  [verify_normalizacion_3fn.sql](./database/verify_normalizacion_3fn.sql).
+  Crea `proveedores_alojamiento`, `catalogo_servicios`, `alojamiento_servicios` y
+  `alojamiento_imagenes`; conserva los arreglos como caché de lectura para no
+  cambiar la API.
+- Ya implementado: Outbox transaccional (`integracion_outbox`) y entrega por
+  RabbitMQ o REST con reintentos; ver
+  [src/modules/integration/](./src/modules/integration/README.md).
 - Integrar una pasarela de pago real solo con un contrato de pagos aprobado;
   hoy el pago es simulado.
 - Definir política operacional de rotación de secretos, respaldo, logs,

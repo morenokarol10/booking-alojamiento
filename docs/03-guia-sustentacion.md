@@ -1,0 +1,105 @@
+# 03 · Guía de sustentación
+
+Preguntas probables del ingeniero, con una respuesta corta y el archivo que
+debes abrir para demostrarla.
+
+---
+
+### 1. ¿Dónde está el bus?
+En `src/modules/integration/`. Es un ESB simplificado dentro del código, como
+propone la Semana 5: recibe a Booking (guard de API Key), transforma los
+mensajes (mappers), enruta según `STOCK_SYNC_MODE` y publica los cambios de
+stock en RabbitMQ (`booking.events` / `stock.updated`) o por REST a Booking Core.
+**Abrir:** `src/modules/integration/README.md` → `integration-stock-sync.service.ts`.
+
+### 2. ¿Qué pasa si RabbitMQ o Booking se caen?
+La reserva se confirma igual. El evento queda guardado en
+`integracion_outbox` porque se escribió en la misma transacción que la
+reserva. Después:
+- Tras 5 fallos seguidos se **abre el Circuit Breaker**: durante 30 s no se
+  llama a Booking ni se gastan reintentos; luego se prueba con un solo evento.
+- Cada evento fallido espera más antes de reintentar (backoff exponencial
+  con **jitter**, hasta 5 min), para no golpear a Booking todos a la vez.
+- Si un evento falla 20 veces pasa a **dead-letter** y el backend escribe
+  `ALERTA DLQ` en los logs; se revisa en `v_outbox_dead_letter`.
+Cuando Booking vuelve, se entrega lo pendiente. Nada se pierde.
+**Abrir:** `src/modules/integration/README.md` (tabla de resiliencia).
+
+### 3. ¿Por qué Outbox y no publicar directo a RabbitMQ?
+Si se publica directo y la base falla después, queda un evento "fantasma";
+si se guarda en la base y la publicación falla, se pierde el evento. La
+Outbox hace las dos cosas atómicas: o se guardan reserva y evento, o ninguno.
+
+### 4. ¿Cómo evitas reservas duplicadas si el cliente reintenta?
+Con `Idempotency-Key` (UUID v4). El servidor guarda la clave y un hash del
+cuerpo en `integracion_idempotencia` durante 24 h: misma clave y mismo cuerpo devuelven
+la respuesta original; misma clave con otro cuerpo se rechaza. La app móvil
+genera una clave por cada intención de compra.
+**Abrir:** `integration-order.service.ts` y `mobile_react_native/src/hooks/useConfirmarReserva.ts`.
+
+### 5. ¿Dónde está la Saga y cuál es la compensación?
+Crear orden = validar documento y clave → usar la cotización con precio congelado → descontar el inventario de cada noche → confirmar (todo en la función `create_alojamiento_order_v2` de Supabase).
+Cancelar es la acción compensatoria: libera las noches y genera un nuevo
+evento de stock. **Abrir:** `integration-order.service.ts`.
+
+### 6. ¿Cómo se comunica la app móvil con el sistema?
+Solo por HTTPS contra el backend en Azure (`src/api/client.ts`), con JWT en
+`Authorization`, `X-Correlation-Id` en cada petición y timeouts. Nunca toca
+Supabase ni RabbitMQ directamente. El token se guarda cifrado con
+`expo-secure-store`.
+
+### 7. ¿La app afecta la integración con Booking?
+No. Usa los mismos endpoints que la web y el mismo inventario compartido;
+cada reserva produce su evento de stock igual que en la web. No se cambió
+ninguna ruta ni contrato del backend.
+
+### 8. ¿Qué contratos tiene el proyecto?
+Dos OpenAPI (integración v2 y producto v1) y dos `.proto` de diseño. Están
+en `contracts/` y se publican en `/api/docs`. **Abrir:** `contracts/README.md`.
+
+### 9. ¿Cómo versionas sin romper a los consumidores?
+Versión en la URL (`/api/v1`, `/api/v2`) y solo cambios aditivos. Ejemplo:
+la normalización 3FN agregó tablas sin borrar las columnas que ya usa la API.
+
+### 10. ¿Cómo está la seguridad?
+- Usuarios: JWT de Supabase + roles `cliente`/`admin` (`supabase-auth.guard.ts`, `roles.guard.ts`).
+- Sistemas: `X-API-Key` u OAuth con JWKS (`integration-auth.guard.ts`).
+- Transporte: HTTPS y `amqps://` obligatorio en producción.
+- Datos: RLS en Supabase; la service-role key solo vive en el servidor.
+- Secretos: solo en variables de entorno de Azure/Render, nunca en Git.
+
+### 11. ¿Cómo sabes si el sistema está sano? (observabilidad)
+`GET /api/v2/alojamientos/health` mide la base cada 4 s y responde con
+semáforo: GREEN (< 200 ms), YELLOW (200–800 ms), RED (> 800 ms) y 503 si no
+responde. Además: logs del despachador, columnas de error en la Outbox y
+correlation-id en las órdenes.
+
+### 12. ¿Qué pruebas tienes?
+Unitarias (`*.spec.ts` junto a cada servicio, con Jest), una e2e de NestJS
+(`test/app.e2e-spec.ts`) y un smoke real contra Azure
+(`npm run test:e2e:booking`).
+
+### 13. ¿La base está en 3FN?
+Ahora sí para proveedores, servicios e imágenes: tablas propias y relación
+muchos a muchos (`202612180001_normalizacion_3fn.sql`). Las columnas de
+arreglos se conservan solo como caché de lectura para no romper la API, y un
+trigger las mantiene coherentes.
+
+### 14. ¿Por qué no usaste GraphQL ni un Gateway propio como Kong?
+GraphQL no aporta en un catálogo pequeño con pocas pantallas; REST es más
+simple de cachear y documentar. Booking ya actúa como Gateway del ecosistema,
+y para web y app el backend NestJS es el único punto de entrada.
+
+### 15. ¿Cómo escalaría esto?
+Los módulos NestJS ya separan dominios; el diseño de 7 microservicios con
+base propia está en `database/architecture/alojamientos-master-schema.sql`.
+
+---
+
+## Demostración en vivo sugerida (5 minutos)
+
+1. Abrir `/api/v2/alojamientos/health` → mostrar el semáforo.
+2. Abrir `/api/docs` → mostrar los dos contratos.
+3. En la app: buscar → detalle → fechas → cotizar → reservar → ver voucher QR.
+4. En Supabase: mostrar la nueva fila en `integracion_outbox` con `delivered_at` lleno.
+5. En VS Code: abrir `src/modules/integration/README.md` y recorrer el diagrama.

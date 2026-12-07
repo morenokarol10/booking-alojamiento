@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arquitectura · Estadía Alojamientos</title>
+<style>
+body{margin:0;font-family:system-ui,Segoe UI,sans-serif;background:#F4F1EA;color:#2A2925;line-height:1.5}
+main{max-width:1100px;margin:0 auto;padding:32px 20px 64px}
+h1{font-family:Georgia,serif;font-weight:600;margin:0 0 4px} h2{font-family:Georgia,serif;margin-top:40px}
+.sub{color:#66615A;margin:0 0 24px}
+.card{background:#FFFDF8;border:1px solid #E2DCD0;border-radius:16px;padding:20px;overflow-x:auto}
+table{border-collapse:collapse;width:100%;background:#FFFDF8} td,th{border:1px solid #E2DCD0;padding:8px 10px;text-align:left;vertical-align:top}
+th{background:#E8ECDF} code{background:#E8ECDF;padding:1px 5px;border-radius:4px}
+.bus{border-left:5px solid #5F6E4F;background:#E8ECDF;padding:12px 16px;border-radius:8px}
+</style></head><body><main>
+<h1>Arquitectura · Estadía Alojamientos</h1>
+<p class="sub">Arquitectura híbrida SOA + REST + EDA · Backend NestJS · Supabase · RabbitMQ / Booking Core · App Expo</p>
+<p class="bus"><strong>¿Dónde está el bus?</strong> En <code>src/modules/integration/</code>. El despachador es <code>integration-stock-sync.service.ts</code> y la cola de salida es la tabla <code>integracion_outbox</code>.</p>
+<h2>1. Vista por capas</h2>
+<div class="card"><pre class="mermaid">
+flowchart TB
+  subgraph C["1 · Canales (consumidores)"]
+    WEB["Marketplace web<br/>public/"]
+    ADM["Panel admin<br/>public/admin/"]
+    APP["App móvil Expo<br/>mobile_react_native/"]
+    BK["Booking<br/>(Gateway externo)"]
+  end
+
+  subgraph E["2 · Borde y seguridad"]
+    JWT["SupabaseAuthGuard + RolesGuard<br/>JWT de usuario"]
+    KEY["IntegrationAuthGuard<br/>X-API-Key / OAuth"]
+    VAL["ValidationPipe + DTOs"]
+  end
+
+  subgraph S["3 · Servicios (NestJS)"]
+    V1["/api/v1 · producto<br/>auth · alojamientos · reservas · admin"]
+    V2["/api/v2 · integración (BUS)<br/>catálogo · cotización · órdenes · clientes · eventos"]
+  end
+
+  subgraph M["4 · Mediación y eventos"]
+    OUT[("integracion_outbox")]
+    DIS["Despachador<br/>integration-stock-sync.service.ts"]
+  end
+
+  subgraph D["5 · Datos"]
+    DB[("Supabase PostgreSQL<br/>+ Supabase Auth + RLS")]
+  end
+
+  subgraph X["6 · Sistemas externos"]
+    RMQ["RabbitMQ / CloudAMQP<br/>exchange booking.events"]
+    CORE["Booking Core API<br/>/api/v3/inventory/stock"]
+  end
+
+  WEB & ADM & APP --> JWT --> VAL --> V1
+  BK --> KEY --> VAL --> V2
+  V1 --> DB
+  V2 --> DB
+  DB -- misma transacción --> OUT
+  OUT --> DIS
+  DIS -- STOCK_SYNC_MODE=rabbitmq --> RMQ
+  DIS -- STOCK_SYNC_MODE=rest --> CORE
+  V1 -- check-in del huésped --> CORE
+</pre></div>
+<h2>2. Flujo de una reserva (síncrono + asíncrono)</h2>
+<div class="card"><pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant B as Booking / App
+  participant G as Guard (API Key o JWT)
+  participant O as Servicio de órdenes
+  participant DB as Supabase
+  participant D as Despachador (cada 1 s)
+  participant Q as RabbitMQ o Booking Core
+
+  B->>G: POST orden + Idempotency-Key
+  G->>O: petición autenticada y validada
+  O->>DB: reserva + evento Outbox (UNA transacción)
+  DB-->>O: OK
+  O-->>B: 201 Created (≤ 3 s)
+  Note over B,O: parte síncrona termina aquí
+  D->>DB: claim_alojamiento_stock_outbox (10 eventos)
+  D->>Q: stock.updated {item_id, available_units, date}
+  Q-->>D: confirmación (publisher confirm / HTTP 2xx)
+  D->>DB: finish_alojamiento_stock_outbox (entregado o error + reintento)
+</pre></div>
+<h2>3. Capas y archivos</h2>
+<table><tr><th>Capa</th><th>Responsabilidad</th><th>Dónde está</th></tr>
+<tr><td>1 · Canales</td><td>Web, panel admin, app móvil y Booking</td><td><code>public/</code>, <code>mobile_react_native/</code></td></tr>
+<tr><td>2 · Borde</td><td>Autenticar, autorizar, validar</td><td><code>auth/*.guard.ts</code>, <code>integration-auth.guard.ts</code></td></tr>
+<tr><td>3 · Servicios</td><td>Lógica por dominio</td><td><code>src/modules/*</code></td></tr>
+<tr><td>4 · Mediación (bus)</td><td>Enrutar, transformar, publicar con garantía</td><td><code>integration-stock-sync.service.ts</code> + <code>integracion_outbox</code></td></tr>
+<tr><td>5 · Datos</td><td>PostgreSQL, Auth, RLS</td><td>Supabase, <code>database/</code></td></tr>
+<tr><td>6 · Externos</td><td>Broker y núcleo de Booking</td><td>CloudAMQP, Booking Core</td></tr></table>
+</main>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+mermaid.initialize({startOnLoad:true,theme:"base",themeVariables:{primaryColor:"#E8ECDF",primaryBorderColor:"#5F6E4F",lineColor:"#4A5740",fontFamily:"system-ui"}});
+</script></body></html>

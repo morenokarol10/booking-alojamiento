@@ -5,6 +5,10 @@ ver y cancelar sus reservas y mostrar el voucher con QR. Es **solo un cliente
 HTTP** del backend ya desplegado en Azure: no modifica el backend, sus
 contratos OpenAPI ni la integración con Booking Central.
 
+> Lugar de la app en la arquitectura general (capas, bus y flujo hacia
+> Booking): [../docs/01-arquitectura.md](../docs/01-arquitectura.md).
+> Comparación web ↔ app: [../docs/02-auditoria-retos.md](../docs/02-auditoria-retos.md).
+
 ## Contrato real usado (guía §2.1)
 
 Rutas leídas del backend (`src/modules/**/*.controller.ts` y

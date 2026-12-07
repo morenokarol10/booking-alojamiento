@@ -23,6 +23,7 @@ import {
   CircuitBreaker,
   CircuitOpenError,
 } from '../../common/resilience/circuit-breaker';
+import { correlationIdActual } from '../../common/http/correlation-id.middleware';
 import {
   Bulkhead,
   BulkheadRejectedError,
@@ -743,6 +744,8 @@ export class ReservationsService {
             headers: {
               'Content-Type': 'application/json',
               'X-API-Key': apiKey,
+              // Traza de punta a punta: el mismo ID de la petición original.
+              'X-Correlation-ID': correlationIdActual() ?? randomUUID(),
             },
             body,
             signal: AbortSignal.timeout(10_000),

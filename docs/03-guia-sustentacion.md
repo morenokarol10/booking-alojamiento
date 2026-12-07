@@ -101,6 +101,24 @@ semáforo: GREEN (< 200 ms), YELLOW (200–800 ms), RED (> 800 ms) y 503 si no
 responde. Además: logs del despachador, columnas de error en la Outbox y
 correlation-id en las órdenes.
 
+### 11b. ¿Cómo rastreas una petición de punta a punta?
+Cada petición lleva un `X-Correlation-ID`: el que manda el cliente (la app
+manda uno por petición) o uno que genera el backend. Se devuelve en la
+respuesta, aparece en la línea de log de esa petición
+(`POST /api/v1/reservas 201 340ms correlationId=…`) y viaja a Booking en el
+check-in, en el REST de stock y como `correlationId` del mensaje RabbitMQ.
+Con ese ID se encuentra en los logs de Azure todo lo que pasó.
+**Abrir:** `src/common/http/correlation-id.middleware.ts`.
+
+### 11c. ¿Tienes rate-limiting si no usas Kong?
+Sí, en el borde del propio backend: 300 peticiones por minuto por IP en
+`/api/v1` y 10 por minuto en login y registro (contra fuerza bruta, OWASP
+API4). Al superar el límite responde 429 con `Retry-After`, que la app
+móvil respeta en sus reintentos. No se aplica a `/api/v2` porque ese tráfico
+lo controla el Gateway de Booking. Limitación conocida: el contador está en
+memoria; con varias instancias habría que usar Redis.
+**Abrir:** `src/common/http/rate-limit.middleware.ts`.
+
 ### 12. ¿Qué pruebas tienes?
 Unitarias (`*.spec.ts` junto a cada servicio, con Jest), una e2e de NestJS
 (`test/app.e2e-spec.ts`) y un smoke real contra Azure

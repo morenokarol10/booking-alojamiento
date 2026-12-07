@@ -11,9 +11,24 @@ import { join } from 'node:path';
 import { load } from 'js-yaml';
 import { AppModule } from './app.module';
 import { mergeOpenApiDocuments } from './openapi/merge-openapi-documents';
+import { correlationIdMiddleware } from './common/http/correlation-id.middleware';
+import {
+  crearRateLimit,
+  RATE_LIMIT_API_V1,
+  RATE_LIMIT_AUTH,
+} from './common/http/rate-limit.middleware';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  // Borde de la API (Semana 16): correlation-id en todas las peticiones y
+  // rate-limiting solo en /api/v1 (el tráfico de Booking en /api/v2 no se
+  // limita aquí para no alterar el contrato de integración).
+  app.use(correlationIdMiddleware);
+  const limiteAuth = crearRateLimit(RATE_LIMIT_AUTH);
+  app.use('/api/v1/auth/login', limiteAuth);
+  app.use('/api/v1/auth/register', limiteAuth);
+  app.use('/api/v1', crearRateLimit(RATE_LIMIT_API_V1));
 
   app.use('/marketplace', express.static(join(process.cwd(), 'public')));
   app.use('/login', express.static(join(process.cwd(), 'public', 'login')));

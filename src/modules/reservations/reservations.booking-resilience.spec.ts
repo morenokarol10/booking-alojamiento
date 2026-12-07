@@ -1,4 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  NextFunction,
+  Request as ExpressRequest,
+  Response as ExpressResponse,
+} from 'express';
+import { correlationIdMiddleware } from '../../common/http/correlation-id.middleware';
 import { ReservationsService } from './reservations.service';
 
 describe('ReservationsService · resiliencia del check-in hacia Booking Core', () => {
@@ -64,5 +70,35 @@ describe('ReservationsService · resiliencia del check-in hacia Booking Core', (
       service['notifyBookingCoreCheckin']('ORD-HTL-AB12', 2),
     ).resolves.toEqual({ ok: true });
     expect(service['bookingCheckinBreaker'].state).toBe('CLOSED');
+  });
+
+  it('envía a Booking el mismo X-Correlation-ID de la petición original', async () => {
+    const service = createService();
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue({ ok: true, status: 200 } as Response);
+    const request = {
+      headers: { 'x-correlation-id': 'recepcion-0001' },
+      method: 'POST',
+      originalUrl: '/api/v1/reservas/x/checkin',
+    } as unknown as ExpressRequest;
+    const response = {
+      setHeader: jest.fn(),
+      on: jest.fn(),
+    } as unknown as ExpressResponse;
+
+    await new Promise<void>((resolve, reject) => {
+      correlationIdMiddleware(request, response, (() => {
+        service['notifyBookingCoreCheckin']('ORD-HTL-AB12', 2).then(
+          () => resolve(),
+          reject,
+        );
+      }) as NextFunction);
+    });
+
+    const [, opciones] = fetch.mock.calls[0];
+    expect((opciones?.headers as Record<string, string>)['X-Correlation-ID']).toBe(
+      'recepcion-0001',
+    );
   });
 });

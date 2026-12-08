@@ -134,6 +134,7 @@ mismo inventario** y nunca se vende dos veces la misma habitación.
 | 10 | Observabilidad | Health con semáforo GREEN/YELLOW/RED; `X-Correlation-ID` en todas las peticiones, propagado a Booking (check-in, REST de stock y propiedad `correlationId` de RabbitMQ); una línea de log por petición con método, ruta, estado, duración e ID; `attempts`/`last_error` en la Outbox (sin OpenTelemetry/Jaeger) |
 | 11 | Seguridad | JWT + roles, API Key/OAuth entre sistemas, HTTPS y `amqps://` obligatorios en producción, RLS en Supabase, token de la app en `expo-secure-store`, secretos solo en variables de entorno |
 | 12 | Interoperabilidad semántica | El catálogo responde, según la cabecera `Accept`, en JSON normal, **JSON-LD** de schema.org (`Hotel`, `Offer`, `PostalAddress`, `GeoCoordinates`) o **HAL** con `_links` a disponibilidad, cotizar y reservar (`src/modules/accommodations/hypermedia/`) |
+| 14 | ETL / calidad de datos | Pipeline `src/etl/`: extrae el catálogo **por la API** y un CSV legado, transforma al modelo canónico, valida las 5 dimensiones (completitud, exactitud, consistencia, actualidad, unicidad), manda lo que falla a una **dead-letter**, carga con **upsert** idempotente y publica `pipeline.completado` |
 | 15 | Resiliencia | Idempotencia persistida, Retry con backoff + jitter, dead-letter con alerta, Circuit Breaker y Bulkhead hacia Booking (`src/common/resilience/`) |
 
 ## 6. Patrones de integración (Hohpe & Woolf) presentes

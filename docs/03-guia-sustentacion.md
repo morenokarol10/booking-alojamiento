@@ -119,6 +119,24 @@ lo controla el Gateway de Booking. Limitación conocida: el contador está en
 memoria; con varias instancias habría que usar Redis.
 **Abrir:** `src/common/http/rate-limit.middleware.ts`.
 
+### 11d. ¿Tienes un pipeline de datos (ETL)?
+Sí: `npm run etl:tarifas` (código en `src/etl/`).
+1. **Extract:** el catálogo se lee por la **API pública** (no por la base
+   interna: encapsulamiento) y además un CSV de un channel manager legado.
+2. **Transform:** ambos al modelo canónico `TarifaCanonica` (decimales con
+   coma → punto, fechas dd/mm/aaaa → ISO, códigos y ciudades normalizados).
+3. **Calidad:** las 5 dimensiones. Ejemplos reales del CSV: precio vacío
+   (completitud), 0,01 o negativo (exactitud), alojamiento que no existe,
+   moneda EUR o precio 89 % distinto del catálogo (consistencia), exportación
+   de agosto (actualidad), fila repetida (unicidad).
+4. **Dead-letter:** cada rechazo se guarda con su dimensión, línea y motivo
+   en `etl_dead_letter`, y el pipeline muestra una ALERTA; no se detiene.
+5. **Load:** upsert por clave natural: ejecutarlo dos veces no duplica nada.
+6. **Evento:** al final publica `pipeline.completado` en `eventos_log`,
+   solo después de cargar (nunca anuncia datos que no existen). Si falla, la
+   ejecución queda FALLIDA y no se publica nada.
+**Abrir:** `src/etl/README.md`.
+
 ### 12. ¿Qué pruebas tienes?
 Unitarias (`*.spec.ts` junto a cada servicio, con Jest), una e2e de NestJS
 (`test/app.e2e-spec.ts`) y un smoke real contra Azure

@@ -40,9 +40,10 @@
 17. `202612170001_perfiles_usuario_cedula.sql`
 18. **`202612180001_normalizacion_3fn.sql`** ← completa la 3FN pendiente del Reto 2
 19. **`202612190001_outbox_resiliencia.sql`** ← jitter, límite de 20 intentos y dead-letter de la Outbox (Semana 15)
+20. **`202612200001_etl_tarifas.sql`** ← tablas propias del pipeline ETL: ejecuciones, tarifas canónicas y dead-letter (Semana 14)
 
-**Nunca vuelvas a ejecutar una migración que ya aplicaste** (salvo la 18 y la
-19, que son idempotentes). El despliegue no ejecuta SQL: se aplica a mano en
+**Nunca vuelvas a ejecutar una migración que ya aplicaste** (salvo la 18, la 19
+y la 20, que son idempotentes). El despliegue no ejecuta SQL: se aplica a mano en
 Supabase → SQL Editor.
 
 ## Cómo aplicar la normalización 3FN (paso a paso)

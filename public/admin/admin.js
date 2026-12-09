@@ -131,16 +131,39 @@ function showSectionError(selector, message) {
   error.hidden = false;
 }
 
-async function loadListings() {
+// ---- Actualización en vivo ----
+// Cada carga acepta { silent: true }: no muestra "Cargando…", conserva los
+// datos si falla y solo vuelve a pintar la tabla cuando algo cambió.
+function isSilent(options) {
+  return options?.silent === true;
+}
+const liveSignatures = {};
+function hasChanged(key, data) {
+  const signature = JSON.stringify(data);
+  if (liveSignatures[key] === signature) return false;
+  liveSignatures[key] = signature;
+  return true;
+}
+
+let listingsSeq = 0;
+async function loadListings(options) {
+  const silent = isSilent(options);
+  const seq = ++listingsSeq;
   const error = document.querySelector('#listing-error');
-  error.hidden = true;
-  setLoadingRow(listingBody, 7, 'Cargando alojamientos…');
+  if (!silent) {
+    error.hidden = true;
+    setLoadingRow(listingBody, 7, 'Cargando alojamientos…');
+  }
   try {
     const result = await apiRequest('/alojamientos');
-    listings = Array.isArray(result) ? result : result.data;
-    if (!Array.isArray(listings)) {
+    const nextListings = Array.isArray(result) ? result : result.data;
+    if (!Array.isArray(nextListings)) {
       throw new Error('La API devolvió una lista de alojamientos no válida.');
     }
+    if (seq !== listingsSeq) return true;
+    error.hidden = true;
+    if (!hasChanged('listings', nextListings) && silent) return true;
+    listings = nextListings;
     document.querySelector('#stat-listings').textContent = String(
       listings.length,
     );
@@ -148,12 +171,20 @@ async function loadListings() {
       listings.length,
     );
     renderListings();
+    return true;
   } catch (requestError) {
+    if (seq !== listingsSeq) return false;
+    if (silent) {
+      showSectionError('#listing-error', requestError.message);
+      return false;
+    }
+    liveSignatures.listings = undefined;
     listings = [];
     setLoadingRow(listingBody, 7, 'No se pudieron cargar los alojamientos.');
     document.querySelector('#stat-listings').textContent = '—';
     document.querySelector('#nav-listing-count').textContent = '—';
     showSectionError('#listing-error', requestError.message);
+    return false;
   }
 }
 
@@ -205,19 +236,34 @@ function renderListings() {
     .join('');
 }
 
-async function loadUsers() {
+let usersSeq = 0;
+async function loadUsers(options) {
+  const silent = isSilent(options);
   const target = document.querySelector('#user-table-body');
+  // No se repinta mientras el admin elige o guarda un rol.
+  if (
+    silent &&
+    (target.contains(document.activeElement) ||
+      target.querySelector('.user-role-select:disabled:not([data-self])'))
+  ) {
+    return true;
+  }
+  const seq = ++usersSeq;
   const error = document.querySelector('#user-form-error');
-  error.hidden = true;
-  setLoadingRow(target, 6, 'Cargando usuarios…');
+  if (!silent) {
+    error.hidden = true;
+    setLoadingRow(target, 6, 'Cargando usuarios…');
+  }
   try {
     const result = await apiRequest('/admin/usuarios');
     const users = Array.isArray(result?.data) ? result.data : null;
     if (!users)
       throw new Error('La API devolvió una lista de usuarios no válida.');
+    if (seq !== usersSeq) return true;
+    if (!hasChanged('users', users) && silent) return true;
     if (!users.length) {
       setLoadingRow(target, 6, 'No hay cuentas registradas.');
-      return;
+      return true;
     }
     target.innerHTML = users
       .map(
@@ -227,7 +273,7 @@ async function loadUsers() {
           <td>${user.cedula ? `<span class="doc-number">${escapeHtml(user.cedula)}</span>` : '<span class="muted-cell" title="La cuenta puede agregarla en Mi perfil">Sin cédula</span>'}</td>
           <td>${escapeHtml(user.phone || '—')}</td>
           <td>
-            <select class="user-role-select" data-user-id="${escapeHtml(user.id)}" aria-label="Rol de ${escapeHtml(user.email)}" ${user.id === currentUser?.id ? 'disabled' : ''}>
+            <select class="user-role-select" data-user-id="${escapeHtml(user.id)}" aria-label="Rol de ${escapeHtml(user.email)}" ${user.id === currentUser?.id ? 'disabled data-self' : ''}>
               <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>Administrador</option>
               <option value="empleado" ${user.role === 'empleado' ? 'selected' : ''}>Empleado</option>
               <option value="cliente" ${user.role === 'cliente' ? 'selected' : ''}>Cliente</option>
@@ -238,27 +284,86 @@ async function loadUsers() {
         </tr>`,
       )
       .join('');
+    return true;
   } catch (requestError) {
-    setLoadingRow(target, 6, 'No se pudieron cargar los usuarios.');
-    error.textContent = requestError.message;
-    error.hidden = false;
+    if (seq !== usersSeq) return false;
+    if (!silent) {
+      liveSignatures.users = undefined;
+      setLoadingRow(target, 6, 'No se pudieron cargar los usuarios.');
+      error.textContent = requestError.message;
+      error.hidden = false;
+    }
+    return false;
   }
 }
 
 let bookingsById = new Map();
+let bookingsSeq = 0;
+let bookingsLoadedOnce = false;
 
-async function loadBookings(silent = false) {
-  if (bookingsLoading) return;
+// Avisa de reservas nuevas y de las que cambiaron de estado (p. ej. las que
+// Booking crea o cancela) sin que el personal tenga que recargar.
+function notifyBookingChanges(previous, bookings) {
+  const fresh = bookings.filter((booking) => !previous.has(booking.id));
+  const cancelled = bookings.filter(
+    (booking) =>
+      previous.has(booking.id) &&
+      booking.estado === 'cancelada' &&
+      previous.get(booking.id).estado !== 'cancelada',
+  );
+  if (fresh.length === 1) {
+    const origin = fresh[0].externalOrderId ? ' desde Booking' : '';
+    showToast(
+      `Nueva reserva${origin}: ${fresh[0].clienteNombre || 'huésped'} · ${fresh[0].alojamiento?.nombre || 'alojamiento'}.`,
+    );
+  } else if (fresh.length > 1) {
+    showToast(`Llegaron ${fresh.length} reservas nuevas.`);
+  } else if (cancelled.length === 1) {
+    const origin = cancelled[0].externalOrderId ? ' desde Booking' : '';
+    showToast(
+      `Reserva cancelada${origin}: ${cancelled[0].clienteNombre || 'huésped'}.`,
+    );
+  } else if (cancelled.length > 1) {
+    showToast(`Se cancelaron ${cancelled.length} reservas.`);
+  }
+  return new Set(fresh.map((booking) => booking.id));
+}
+
+async function loadBookings(options) {
+  const silent = isSilent(options);
+  // Un refresco automático no se encima a otro; una carga pedida por el
+  // usuario sí, y la respuesta más reciente es la que se pinta.
+  if (silent && bookingsLoading) return true;
+  const seq = ++bookingsSeq;
   bookingsLoading = true;
   const error = document.querySelector('#booking-error');
-  error.hidden = true;
-  if (!silent) setLoadingRow(bookingBody, 7, 'Cargando reservas…');
+  if (!silent) {
+    error.hidden = true;
+    setLoadingRow(bookingBody, 7, 'Cargando reservas…');
+  }
   try {
     const result = await apiRequest('/reservas');
     const bookings = Array.isArray(result) ? result : result.data;
     if (!Array.isArray(bookings)) {
       throw new Error('La API devolvió una lista de reservas no válida.');
     }
+    if (seq !== bookingsSeq) return true;
+    error.hidden = true;
+    const updatedAt = new Intl.DateTimeFormat('es-EC', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).format(new Date());
+    if (!hasChanged('bookings', bookings) && silent) {
+      document.querySelector('#booking-table-count').textContent =
+        `${bookings.length} ${bookings.length === 1 ? 'reserva' : 'reservas'} recibidas · en vivo · actualizado ${updatedAt}`;
+      return true;
+    }
+    const newIds =
+      silent && bookingsLoadedOnce
+        ? notifyBookingChanges(bookingsById, bookings)
+        : new Set();
+    bookingsLoadedOnce = true;
     document.querySelector('#stat-bookings').textContent = String(
       bookings.length,
     );
@@ -266,12 +371,13 @@ async function loadBookings(silent = false) {
       bookings.length,
     );
     document.querySelector('#booking-table-count').textContent =
-      `${bookings.length} ${bookings.length === 1 ? 'reserva' : 'reservas'} recibidas · actualizado ${new Intl.DateTimeFormat('es-EC', { hour: '2-digit', minute: '2-digit' }).format(new Date())}`;
+      `${bookings.length} ${bookings.length === 1 ? 'reserva' : 'reservas'} recibidas · en vivo · actualizado ${updatedAt}`;
 
     if (!bookings.length) {
+      bookingsById = new Map();
       setLoadingRow(bookingBody, 7, 'Todavía no se han recibido reservas.');
       document.querySelector('#stat-revenue').textContent = formatMoney(0);
-      return;
+      return true;
     }
 
     const revenueByCurrency = bookings.reduce((totals, booking) => {
@@ -356,7 +462,7 @@ async function loadBookings(silent = false) {
           .filter(Boolean)
           .join(' · ');
         return `
-          <tr>
+          <tr${newIds.has(booking.id) ? ' class="row-live-new"' : ''}>
             <td><div class="guest-cell"><strong>${escapeHtml(booking.clienteNombre)}</strong><small>${escapeHtml(booking.clienteEmail)}</small></div></td>
             <td><div class="guest-cell"><strong>${escapeHtml(accommodation)}</strong><small>${escapeHtml(source)}</small></div></td>
             <td class="stay-cell">${formatDate(booking.fechaCheckin)} – ${formatDate(booking.fechaCheckout)}<small>${escapeHtml(roomDetails)}</small></td>
@@ -367,8 +473,11 @@ async function loadBookings(silent = false) {
           </tr>`;
       })
       .join('');
+    return true;
   } catch (requestError) {
+    if (seq !== bookingsSeq) return false;
     if (!silent) {
+      liveSignatures.bookings = undefined;
       document.querySelector('#stat-bookings').textContent = '—';
       document.querySelector('#stat-revenue').textContent = '—';
       document.querySelector('#nav-booking-count').textContent = '—';
@@ -377,21 +486,30 @@ async function loadBookings(silent = false) {
       setLoadingRow(bookingBody, 7, 'No se pudieron cargar las reservas.');
     }
     showSectionError('#booking-error', requestError.message);
+    return false;
   } finally {
-    bookingsLoading = false;
+    if (seq === bookingsSeq) bookingsLoading = false;
   }
 }
 
-async function loadEvents() {
+let eventsSeq = 0;
+async function loadEvents(options) {
+  const silent = isSilent(options);
+  const seq = ++eventsSeq;
   const error = document.querySelector('#event-error');
-  error.hidden = true;
-  setLoadingRow(eventBody, 3, 'Consultando eventos registrados…');
+  if (!silent) {
+    error.hidden = true;
+    setLoadingRow(eventBody, 3, 'Consultando eventos registrados…');
+  }
   try {
     const result = await apiRequest('/admin/eventos?limit=50');
     const events = Array.isArray(result) ? result : result.data;
     if (!Array.isArray(events)) {
       throw new Error('La API devolvió un registro de eventos no válido.');
     }
+    if (seq !== eventsSeq) return true;
+    error.hidden = true;
+    if (!hasChanged('events', events) && silent) return true;
     document.querySelector('#stat-events').textContent = String(events.length);
     document.querySelector('#event-count-pill').textContent =
       `${events.length} ${events.length === 1 ? 'evento' : 'eventos'}`;
@@ -404,7 +522,7 @@ async function loadEvents() {
         3,
         'Aún no hay eventos. Al crear una reserva, aparecerá aquí.',
       );
-      return;
+      return true;
     }
 
     eventBody.innerHTML = events
@@ -421,7 +539,14 @@ async function loadEvents() {
           </tr>`;
       })
       .join('');
+    return true;
   } catch (requestError) {
+    if (seq !== eventsSeq) return false;
+    if (silent) {
+      showSectionError('#event-error', requestError.message);
+      return false;
+    }
+    liveSignatures.events = undefined;
     document.querySelector('#stat-events').textContent = '—';
     document.querySelector('#event-count-pill').textContent = 'Sin conexión';
     document.querySelector('#event-table-count').textContent =
@@ -432,6 +557,7 @@ async function loadEvents() {
       'No se pudieron cargar los eventos registrados.',
     );
     showSectionError('#event-error', requestError.message);
+    return false;
   }
 }
 
@@ -1109,15 +1235,20 @@ function isValidEcuadorianId(value) {
   return (10 - (sum % 10)) % 10 === Number(value[9]);
 }
 
-async function loadGuests() {
+let guestsSeq = 0;
+async function loadGuests(options) {
+  const silent = isSilent(options);
+  const seq = ++guestsSeq;
   const target = document.querySelector('#guest-table-body');
-  setLoadingRow(target, 4, 'Cargando huéspedes…');
+  if (!silent) setLoadingRow(target, 4, 'Cargando huéspedes…');
   try {
     const result = await apiRequest('/admin/clientes');
     const guests = Array.isArray(result?.data) ? result.data : [];
+    if (seq !== guestsSeq) return true;
+    if (!hasChanged('guests', guests) && silent) return true;
     if (!guests.length) {
       setLoadingRow(target, 4, 'Todavía no hay huéspedes registrados.');
-      return;
+      return true;
     }
     target.innerHTML = guests
       .map(
@@ -1130,10 +1261,16 @@ async function loadGuests() {
           </tr>`,
       )
       .join('');
+    return true;
   } catch (requestError) {
-    setLoadingRow(target, 4, 'No se pudieron cargar los huéspedes.');
-    guestError.textContent = requestError.message;
-    guestError.hidden = false;
+    if (seq !== guestsSeq) return false;
+    if (!silent) {
+      liveSignatures.guests = undefined;
+      setLoadingRow(target, 4, 'No se pudieron cargar los huéspedes.');
+      guestError.textContent = requestError.message;
+      guestError.hidden = false;
+    }
+    return false;
   }
 }
 
@@ -1190,23 +1327,62 @@ guestForm.addEventListener('submit', async (event) => {
 });
 document.querySelector('#refresh-guests').addEventListener('click', loadGuests);
 
-void initializeAdmin();
-window.setInterval(() => {
-  if (
-    !document.hidden &&
-    (currentUser?.role === 'admin' || currentUser?.role === 'empleado') &&
-    !cancelBookingDialog.open
-  ) {
-    void loadBookings(true);
+// ---- Panel en vivo: el personal no necesita pulsar F5 ----
+// Reservas, alojamientos (stock) y eventos se consultan cada 5 s; huéspedes y
+// usuarios cada 15 s. Son lecturas baratas (≈45 peticiones/min, lejos del
+// límite de 300/min por IP) y se pausan con la pestaña oculta. Si algo falla
+// (red, 429) se espacian las consultas hasta 60 s y luego se recupera solo.
+const LIVE_INTERVAL_MS = 5_000;
+const LIVE_MAX_INTERVAL_MS = 60_000;
+let liveTimer = null;
+let liveTicking = false;
+let liveTickCount = 0;
+let liveFailures = 0;
+
+function scheduleLiveRefresh(delay) {
+  window.clearTimeout(liveTimer);
+  liveTimer = window.setTimeout(liveRefreshTick, delay);
+}
+
+async function liveRefreshTick() {
+  const isStaff =
+    currentUser?.role === 'admin' || currentUser?.role === 'empleado';
+  if (!isStaff || document.hidden || liveTicking) {
+    scheduleLiveRefresh(LIVE_INTERVAL_MS);
+    return;
   }
-}, 30_000);
-// Al volver a la pestaña se ven al instante las cancelaciones hechas en Booking.
-document.addEventListener('visibilitychange', () => {
-  if (
-    !document.hidden &&
-    (currentUser?.role === 'admin' || currentUser?.role === 'empleado') &&
-    !cancelBookingDialog.open
-  ) {
-    void loadBookings(true);
+  liveTicking = true;
+  liveTickCount += 1;
+  const slowTick = liveTickCount % 3 === 0;
+  const tasks = [];
+  if (!cancelBookingDialog.open) tasks.push(loadBookings({ silent: true }));
+  if (!listingModal.open && !deleteDialog.open) {
+    tasks.push(loadListings({ silent: true }));
   }
-});
+  if (currentUser.role === 'admin') tasks.push(loadEvents({ silent: true }));
+  if (slowTick) {
+    tasks.push(loadGuests({ silent: true }));
+    if (currentUser.role === 'admin') tasks.push(loadUsers({ silent: true }));
+  }
+  try {
+    const results = await Promise.all(tasks);
+    liveFailures = results.every((ok) => ok !== false) ? 0 : liveFailures + 1;
+  } catch {
+    liveFailures += 1;
+  } finally {
+    liveTicking = false;
+  }
+  scheduleLiveRefresh(
+    Math.min(LIVE_MAX_INTERVAL_MS, LIVE_INTERVAL_MS * 2 ** liveFailures),
+  );
+}
+
+// Al volver a la pestaña o a la ventana se actualiza al instante.
+function refreshLiveNow() {
+  if (!document.hidden) scheduleLiveRefresh(0);
+}
+document.addEventListener('visibilitychange', refreshLiveNow);
+window.addEventListener('focus', refreshLiveNow);
+window.addEventListener('online', refreshLiveNow);
+
+void initializeAdmin().then(() => scheduleLiveRefresh(LIVE_INTERVAL_MS));

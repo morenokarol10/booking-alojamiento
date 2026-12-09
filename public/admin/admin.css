@@ -1680,3 +1680,22 @@ body.auth-pending .app-shell {
   font-size: 13px;
   font-style: italic;
 }
+
+/* Panel en vivo: resalta unos segundos las reservas que acaban de llegar. */
+@keyframes row-live-new {
+  from {
+    background-color: rgba(214, 170, 82, 0.28);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+.row-live-new > td {
+  animation: row-live-new 6s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .row-live-new > td {
+    animation: none;
+    background-color: rgba(214, 170, 82, 0.16);
+  }
+}
